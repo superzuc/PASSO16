@@ -138,6 +138,12 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
       <button id="bprev">Ascolta</button>
       <button id="bint">Suono interno</button>
     </div>
+    <div class="midi" id="euc">
+      <span class="lbl">Euclideo</span>
+      <label class="fld">Colpi <input id="ek" type="range" min="0" max="16" value="0"><output id="eko">0</output></label>
+      <label class="fld">Rotazione <input id="er" type="range" min="0" max="15" value="0"><output id="ero">0</output></label>
+      <span class="lbl" id="eh">riscrive la traccia selezionata</span>
+    </div>
     <div class="midi">
       <span class="lbl">Uscita MIDI traccia</span>
       <label class="fld">Canale <select id="mch"></select></label>
@@ -167,6 +173,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
     <li>Cambio pattern mentre suona: parte alla fine del giro</li>
     <li>Condizioni: 1:2 = suona al 1° giro ogni 2, 3:4 = al 3° ogni 4, Fill = solo col tasto Fill acceso</li>
     <li>Trascina un file audio (wav, mp3, aiff…) sul display o su un nome traccia per caricarlo: viene salvato in Documenti\PASSO-16\samples</li>
+    <li>Euclideo: scegli quanti colpi distribuire sugli step del pattern, la rotazione sposta il punto di partenza. Riscrive la traccia selezionata (Ctrl+Z per tornare indietro)</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
   </ul>
 </details>
@@ -295,7 +302,7 @@ function renderStep(){const sb=$('#stepbar');sb.classList.toggle('act',ss>=0);
   $('#cond').onchange=e=>{ensure()[3]=+e.target.value;cmd({c:'cond',p:pi(),t:st,s:ss,v:+e.target.value});renderGrid()};
   $('#clrl').onclick=()=>{g[4]=[];cmd({c:'unlockAll',p:pi(),t:st,s:ss});renderAll()};
   $('#desel').onclick=()=>{ss=-1;cmd({c:'select',t:st,s:-1});renderAll()}}
-function renderTrack(){const k=S.tracks[st];if(document.activeElement!==$('#tname'))$('#tname').value=k.name;
+function renderTrack(){renderEuclid();const k=S.tracks[st];if(document.activeElement!==$('#tname'))$('#tname').value=k.name;
   $('#sname').textContent=k.sample+' · '+(k.frames/k.sr).toFixed(2)+' s';$('#mch').value=k.ch;if(document.activeElement!==$('#mnote'))$('#mnote').value=k.note}
 async function fetchWave(){const key=st+':'+S.tracks[st].frames+':'+S.tracks[st].sample;if(key===waveFor)return;waveFor=key;
   try{wave=await api('/api/wave?t='+st+'&n=800');drawWave()}catch(e){}}
@@ -336,6 +343,16 @@ const sendMidi=()=>{const k=S.tracks[st];k.ch=+$('#mch').value;k.note=Math.max(0
 $('#mch').onchange=sendMidi;$('#mnote').onchange=sendMidi;
 $('#bprev').onclick=()=>cmd({c:'hit',t:st});
 $('#bint').onclick=()=>cmd({c:'builtin',t:st});
+// generatore euclideo: stessi conti dell'hub, applicati subito qui per vedere il risultato
+function euclid(){const n=pat().len,k=Math.min(+$('#ek').value,n),r=+$('#er').value%n;$('#eko').textContent=k;$('#ero').textContent=r;
+  const old=trigMap();const keep=pat().trigs.filter(g=>g[0]!==st);
+  for(let s=0;s<n;s++){const idx=((s-r)%n+n)%n;if(k>0&&(idx*k)%n<k)keep.push(old[st*100+s]||[st,s,100,0,[]])}
+  pat().trigs=keep;if(ss>=0&&!getTrig(st,ss))ss=-1;
+  cmdThrottled('euc',{c:'euclid',p:pi(),t:st,k,r});renderGrid();renderStep()}
+$('#ek').oninput=euclid;$('#er').oninput=euclid;
+function renderEuclid(){const n=pat().len,steps=pat().trigs.filter(g=>g[0]===st&&g[1]<n).length;
+  $('#ek').max=n;$('#er').max=n-1;if(document.activeElement!==$('#ek')){$('#ek').value=steps;$('#eko').textContent=steps}
+  $('#eh').textContent='su '+n+' step, riscrive '+S.tracks[st].name}
 let recSrc=0;
 $('#bres').onclick=()=>{if(poll.rec)cmd({c:'recStop'});else{recSrc=0;cmd({c:'recStart',v:0});status('Registro l\'uscita sulla traccia '+(st+1)+' (max 30 s)…')}};
 $('#bmic').onclick=()=>{if(poll.rec)cmd({c:'recStop'});else{recSrc=1;cmd({c:'recStart',v:1});status('Registro l\'ingresso side-chain sulla traccia '+(st+1)+': instradalo in REAPER / Ableton')}};

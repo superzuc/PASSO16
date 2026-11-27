@@ -77,6 +77,13 @@ int main() {
   h.command("{\"c\":\"recStop\"}"); run(e, tr, 1);
   std::this_thread::sleep_for(std::chrono::milliseconds(60)); run(e, tr, 1);
   CHECK(e.sampleFrames[9] > 2000 && e.sampleFrames[9] < 48000);
+  // euclid: 5 hits over 16 steps, then rotated by 2
+  h.command("{\"c\":\"euclid\",\"p\":2,\"t\":4,\"k\":5,\"r\":0}"); run(e, tr, 1);
+  { int c = 0, first = -1; for (int s = 0; s < 16; s++) if (e.models.front().pat[2].tr[4][s].on) { c++; if (first < 0) first = s; }
+    CHECK(c == 5 && first == 0); }
+  h.command("{\"c\":\"euclid\",\"p\":2,\"t\":4,\"k\":5,\"r\":2}"); run(e, tr, 1);
+  { int c = 0, first = -1; for (int s = 0; s < 16; s++) if (e.models.front().pat[2].tr[4][s].on) { c++; if (first < 0) first = s; }
+    CHECK(c == 5 && first == 2); }
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);

@@ -530,6 +530,22 @@ std::string Hub::command(const std::string& body) {
     for (int i = 0; i < NT; i++) if (view_[i] != builtinSample(i)) setSample(i, nullptr, "", "");
     return ok();
   }
+  // Euclidean rhythm: k hits spread as evenly as possible over the pattern's steps, rotated by r.
+  // Steps that stay on keep their p-locks; steps that go off are cleared.
+  if (c == "euclid" && validP(p) && validT(t)) {
+    const int n = M_.pat[p].len;
+    const int hitsN = std::max(0, std::min(n, j["k"].i(0)));
+    const int r = ((j["r"].i(0) % n) + n) % n;
+    pushUndo(c, p * 100 + t, 0);
+    for (int st = 0; st < MAXS; st++) {
+      Trig& g = trig(p, t, st);
+      int idx = ((st - r) % n + n) % n;
+      bool hit = st < n && hitsN > 0 && (idx * hitsN) % n < hitsN;
+      if (hit && !g.on) { g = Trig(); g.on = 1; }
+      else if (!hit && g.on) g = Trig();
+    }
+    return ok();
+  }
   if (c == "builtin" && validT(t)) { setSample(t, nullptr, "", ""); return ok(); }
   if (c == "recStart") {
     if (eng_.recording) return bad("sta già registrando");
