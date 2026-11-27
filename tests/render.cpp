@@ -2,12 +2,13 @@
 // and checks that the steps start on the right samples.
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <vector>
 #include "../core/engine.h"
 using namespace passo;
 int main(int argc, char** argv) {
   const double sr = 48000; const int B = 256;
-  Engine e; e.prepare(sr, B);
+  auto ep = std::make_unique<Engine>(); Engine& e = *ep; e.prepare(sr, B);
   bool soloKick = argc > 2;
   if (soloKick) for (int i = 0; i < 3; i++) e.models.raw(i).trk[0].solo = 1;
   Transport tr; tr.playing = true; tr.ppqValid = true; tr.tempo = 120; tr.sampleRate = sr;

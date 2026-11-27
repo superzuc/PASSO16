@@ -545,12 +545,12 @@ std::string Hub::command(const std::string& body) {
   }
   if (c == "recStop") { eng_.cmds.push(Cmd{Cmd::REC_STOP}); pub = false; return ok(); }
   if (c == "import") {
-    Model m;
+    auto m = std::make_unique<Model>();
     std::string names[NT];
-    if (!readModel(j["data"], m, names, nullptr)) return bad("progetto non valido");
+    if (!readModel(j["data"], *m, names, nullptr)) return bad("progetto non valido");
     pushUndo(c, 0, 0);
     uint32_t seq = M_.reqSeq;
-    M_ = m;
+    M_ = *m;
     M_.reqSeq = seq + 1;
     M_.reqPattern = 0;
     return ok();

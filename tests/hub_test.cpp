@@ -1,5 +1,6 @@
 // Hub + engine without HTTP: commands, live rec, BeatStep CC, samples, saved state.
 #include <cassert>
+#include <memory>
 #include <cstdio>
 #include <thread>
 #include <vector>
@@ -9,7 +10,7 @@ using namespace passo;
 namespace passo { const std::string& builtinPage() { static std::string s = "<html></html>"; return s; } }
 #endif
 static int fails = 0;
-#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); std::fflush(stdout); fails++; } } while (0)
 static void run(Engine& e, Transport& tr, int blocks, std::vector<MidiIn> midi = {}) {
   std::vector<float> L(256), R(256); std::vector<MidiOut> mo;
   for (int b = 0; b < blocks; b++) {
@@ -23,8 +24,8 @@ int main() {
 #else
   setenv("PASSO16_HOME", "/tmp/passo16home", 1);
 #endif
-  Engine e; e.prepare(48000, 256);
-  Hub h(e); h.setSampleRate(48000); h.start(18092);
+  auto ep = std::make_unique<Engine>(); Engine& e = *ep; e.prepare(48000, 256);
+  auto hp = std::make_unique<Hub>(e); Hub& h = *hp; h.setSampleRate(48000); h.start(18092);
   Transport tr; tr.sampleRate = 48000; tr.tempo = 120; tr.ppqValid = true;
   CHECK(h.port() >= 18092);
   CHECK(h.command("{\"c\":\"toggle\",\"p\":0,\"t\":5,\"s\":3}").find("\"ok\":true") != std::string::npos);
@@ -79,5 +80,6 @@ int main() {
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);
+  std::fflush(stdout);
   return fails ? 1 : 0;
 }

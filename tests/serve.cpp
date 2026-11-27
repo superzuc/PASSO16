@@ -2,6 +2,7 @@
 // playing at 120 BPM if "play" is given. http://127.0.0.1:8092/
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -10,8 +11,8 @@ using namespace passo;
 int main(int argc, char** argv) {
   int seconds = argc > 1 ? std::atoi(argv[1]) : 30;
   bool play = argc > 2 && !std::strcmp(argv[2], "play");
-  Engine e; e.prepare(48000, 512);
-  Hub h(e); h.setSampleRate(48000);
+  auto ep = std::make_unique<Engine>(); Engine& e = *ep; e.prepare(48000, 512);
+  auto hp = std::make_unique<Hub>(e); Hub& h = *hp; h.setSampleRate(48000);
   if (!h.start(8092)) { std::printf("no port\n"); return 1; }
   std::printf("http://127.0.0.1:%d/\n", h.port()); std::fflush(stdout);
   Transport tr; tr.sampleRate = 48000; tr.tempo = 120; tr.ppqValid = true; tr.playing = play;
