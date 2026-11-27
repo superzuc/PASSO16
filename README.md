@@ -1,0 +1,76 @@
+# PASSO-16 · groovebox a campioni (VST3)
+
+Un groovebox a 16 tracce in stile Digitakt, come plugin **strumento** VST3 per REAPER e Ableton
+Live su Windows. Segue il tempo e il play della DAW al campione, esce su una traccia della DAW
+(la registri, la mixi, la mandi negli in-ear come il resto) e si suona dal BeatStep.
+Senza JUCE: VST3 SDK di Steinberg (licenza MIT dalla 3.8) e basta, come GL-8.
+
+## Cosa fa
+
+- 16 tracce mono a campioni, 8 pattern fino a 64 step, cambio pattern a fine giro
+- per traccia: tune, start, lunghezza, slice (fino a 32), reverse, livello, pan, filtro LP/HP/BP
+  con risonanza, attacco, decay, mandate a delay (3/16 a tempo) e riverbero, velocity
+- **p-lock** di qualsiasi parametro su ogni step, probabilità, condizioni (1:2…4:4, Fill)
+- swing, mute/solo, rec live dai pad (quantizzato allo step più vicino)
+- 16 suoni interni generati in codice; carichi i tuoi (wav, mp3, aiff, flac…): finiscono in
+  `Documenti\PASSO-16\samples`
+- **ricampionamento** dell'uscita (o dell'ingresso side-chain) dentro una traccia, max 30 s
+- uscita MIDI per traccia verso synth esterni (in REAPER; Ableton non legge il MIDI in uscita dei VST3)
+- tutto si salva col progetto della DAW
+
+## La pagina di controllo
+
+Il plugin non ha una finestra: il pannello è una pagina web servita dal plugin stesso.
+Con la DAW aperta e PASSO-16 su una traccia apri **`http://127.0.0.1:8092/`** nel browser del PC
+(o `http://<ip-del-pc>:8092/` dal telefono / iPad sulla stessa rete). Il parametro
+**Apri pannello** del plugin (portalo su *Apri*) la apre da solo.
+La prima volta Windows chiede se la DAW può usare la rete: rispondi sì (rete privata).
+Con più PASSO-16 nello stesso progetto il secondo usa la porta 8093, e così via.
+
+## Installazione
+
+1. Scarica `PASSO-16.vst3` dall'ultima build (GitHub → Actions → Build → Artifacts) e
+   mettilo in `C:\Program Files\Common Files\VST3\`.
+2. Rescan dei plugin nella DAW.
+
+### REAPER
+
+- Nuova traccia → FX → **PASSO-16** (Instrument).
+- Input della traccia: **MIDI → Arturia BeatStep → All channels**, rec arm + monitor acceso.
+- Play di REAPER = play di PASSO-16. Per il ricampionamento dell'ingresso: manda una traccia
+  ai canali 3/4 di PASSO-16 (side-chain "Ingresso").
+
+### Ableton Live
+
+- Trascina **PASSO-16** su una traccia MIDI.
+- MIDI From: **Arturia BeatStep**, Monitor **In** (o Auto con la traccia armata).
+- In Preferenze → Link, Tempo & MIDI il BeatStep deve avere *Track* acceso in ingresso.
+
+## BeatStep
+
+Da Arturia MIDI Control Center, modalità CNTRL, su un preset:
+
+| Controllo | Tipo | Valori | Canale |
+| --- | --- | --- | --- |
+| Pad 1–16 | Note | 36–51 | 1 |
+| Encoder 1–16 | Control, **Absolute** | CC 20–35, 0–127 | 1 |
+
+Gli encoder muovono le 16 manopole della traccia selezionata nella pagina; se nella pagina hai
+selezionato uno step (Shift+clic) scrivono i p-lock su quello step.
+
+## Build
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target PASSO-16 validator render hub_test
+```
+
+Lo fa GitHub Actions a ogni push (`.github/workflows/build.yml`): compila, passa il validator di
+Steinberg, renderizza 4 battute di prova (`render.wav` tra gli artifact) e prova l'hub.
+
+| Cartella | Cosa c'è |
+| --- | --- |
+| `core/` | motore audio (`engine`), dati (`model`), suoni interni, WAV, hub HTTP + API della pagina |
+| `plugin/` | il plugin VST3 (strumento, MIDI, stato) |
+| `resources/passo16.html` | la pagina, compilata dentro il plugin |
+| `tests/` | render offline, test dell'hub |

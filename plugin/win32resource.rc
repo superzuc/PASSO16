@@ -1,0 +1,26 @@
+#include <windows.h>
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040004e4"
+        BEGIN
+            VALUE "FileDescription", "PASSO-16 groovebox (VST3)\0"
+            VALUE "FileVersion", "0.1.0\0"
+            VALUE "InternalName", "PASSO-16\0"
+            VALUE "LegalCopyright", "MIT\0"
+            VALUE "OriginalFilename", "PASSO-16.vst3\0"
+            VALUE "ProductName", "PASSO-16\0"
+            VALUE "ProductVersion", "0.1.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x400, 1252
+    END
+END

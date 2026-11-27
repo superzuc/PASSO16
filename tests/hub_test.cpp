@@ -1,0 +1,83 @@
+// Hub + engine without HTTP: commands, live rec, BeatStep CC, samples, saved state.
+#include <cassert>
+#include <cstdio>
+#include <thread>
+#include <vector>
+#include "../core/hub.h"
+using namespace passo;
+#ifndef PASSO_REAL_PAGE
+namespace passo { const std::string& builtinPage() { static std::string s = "<html></html>"; return s; } }
+#endif
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+static void run(Engine& e, Transport& tr, int blocks, std::vector<MidiIn> midi = {}) {
+  std::vector<float> L(256), R(256); std::vector<MidiOut> mo;
+  for (int b = 0; b < blocks; b++) {
+    e.process(tr, b == 0 && !midi.empty() ? midi.data() : nullptr, b == 0 ? (int)midi.size() : 0, nullptr, nullptr, L.data(), R.data(), 256, &mo);
+    if (tr.playing) tr.ppq += 256 / tr.sampleRate * tr.tempo / 60.0;
+  }
+}
+int main() {
+#ifdef _WIN32
+  _putenv_s("PASSO16_HOME", "passo16home");
+#else
+  setenv("PASSO16_HOME", "/tmp/passo16home", 1);
+#endif
+  Engine e; e.prepare(48000, 256);
+  Hub h(e); h.setSampleRate(48000); h.start(18092);
+  Transport tr; tr.sampleRate = 48000; tr.tempo = 120; tr.ppqValid = true;
+  CHECK(h.port() >= 18092);
+  CHECK(h.command("{\"c\":\"toggle\",\"p\":0,\"t\":5,\"s\":3}").find("\"ok\":true") != std::string::npos);
+  run(e, tr, 1);
+  CHECK(e.models.front().pat[0].tr[5][3].on == 1);
+  h.command("{\"c\":\"lock\",\"p\":0,\"t\":5,\"s\":3,\"k\":0,\"v\":7}");
+  run(e, tr, 1);
+  CHECK(e.models.front().pat[0].tr[5][3].locked(0) && e.models.front().pat[0].tr[5][3].lock[0] == 7);
+  CHECK(h.command("{\"c\":\"undo\"}").find("true") != std::string::npos);
+  run(e, tr, 1);
+  CHECK(!e.models.front().pat[0].tr[5][3].locked(0));
+  CHECK(h.command("{\"c\":\"bogus\"}").find("false") != std::string::npos);
+  CHECK(h.command("not json").find("false") != std::string::npos);
+  // BeatStep encoder 1 (CC 20) on track 2
+  h.command("{\"c\":\"select\",\"t\":2,\"s\":-1}"); run(e, tr, 1);
+  run(e, tr, 1, {{0, 0xB0, 20, 127}});
+  std::this_thread::sleep_for(std::chrono::milliseconds(50)); run(e, tr, 1);
+  CHECK(e.models.front().trk[2].p[P_TUNE] == 24);
+  // live rec: rec on, playing, pad 1 (note 36) right on beat 2 (step 4)
+  h.command("{\"c\":\"rec\",\"v\":1}"); h.command("{\"c\":\"clearPat\",\"p\":0}"); run(e, tr, 1);
+  tr.playing = true; tr.ppq = 0; run(e, tr, 1);
+  tr.ppq = 0.999; run(e, tr, 1, {{10, 0x90, 36, 100}});
+  std::this_thread::sleep_for(std::chrono::milliseconds(50)); run(e, tr, 1);
+  CHECK(e.models.front().pat[0].tr[0][4].on == 1);
+  tr.playing = false; run(e, tr, 1);
+  // pattern switch while stopped: immediate
+  h.command("{\"c\":\"pattern\",\"v\":3}"); run(e, tr, 1);
+  CHECK(e.curPattern == 3);
+  // sample upload
+  Sample s; s.sr = 44100; s.L.assign(4410, 0.5f); s.R.assign(4410, 0.5f);
+  auto w = writeWavFloat(s);
+  CHECK(h.loadSampleWav(7, "prova", std::string(w.begin(), w.end())).find("true") != std::string::npos);
+  run(e, tr, 1);
+  CHECK(e.sampleFrames[7] == 4410);
+  CHECK(h.stateJson().find("\"prova\"") != std::string::npos);
+  CHECK(h.waveJson(7, 100).find("0.500") != std::string::npos);
+  // saved state round trip
+  std::string saved = h.saveState();
+  h.command("{\"c\":\"demo\"}"); run(e, tr, 2);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK(h.loadState(saved)); run(e, tr, 1);
+  CHECK(e.sampleFrames[7] == 4410);
+  CHECK(e.models.front().pat[0].tr[0][4].on == 1);
+  CHECK(e.models.front().trk[2].p[P_TUNE] == 24);
+  // resample 0.2 s of output
+  h.command("{\"c\":\"select\",\"t\":9}"); h.command("{\"c\":\"hit\",\"t\":0}");
+  h.command("{\"c\":\"recStart\",\"v\":0}"); run(e, tr, 2);
+  h.command("{\"c\":\"hit\",\"t\":0}"); run(e, tr, 40);
+  h.command("{\"c\":\"recStop\"}"); run(e, tr, 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(60)); run(e, tr, 1);
+  CHECK(e.sampleFrames[9] > 2000 && e.sampleFrames[9] < 48000);
+  std::printf("poll %s\n", h.pollJson().c_str());
+  h.stop();
+  std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);
+  return fails ? 1 : 0;
+}

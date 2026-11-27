@@ -1,0 +1,54 @@
+name: Build
+
+# On every push (not for the docs). A newer push on the same branch cancels the run still going.
+on:
+  push:
+    paths-ignore:
+      - "**.md"
+      - "**.pdf"
+  workflow_dispatch:
+
+concurrency:
+  group: win-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build plug-in + tests (the SDK validator runs on the plug-in after the build)
+        run: cmake --build build --target PASSO-16 validator render hub_test
+
+      - name: Upload PASSO-16.vst3
+        uses: actions/upload-artifact@v5
+        with:
+          name: PASSO-16.vst3
+          path: build/VST3/Release/PASSO-16.vst3
+
+      - name: Validator (again, with the log)
+        run: build/bin/validator.exe build/VST3/Release/PASSO-16.vst3
+
+      - name: "Engine: 4 bars rendered offline, steps on the right sample"
+        run: |
+          build/render.exe render.wav
+          build/render.exe kick.wav solo
+
+      - name: "Hub: commands, live rec, BeatStep CC, samples, saved state, resample"
+        run: build/hub_test.exe
+
+      - name: Upload the test render
+        uses: actions/upload-artifact@v5
+        with:
+          name: render.wav
+          path: render.wav

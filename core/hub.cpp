@@ -1,0 +1,561 @@
+#include "hub.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <shlobj.h>
+#include <knownfolders.h>
+#endif
+
+#include "httplib.h"
+
+namespace fs = std::filesystem;
+
+namespace passo {
+
+namespace {
+double nowSec() {
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+bool validT(int t) { return t >= 0 && t < NT; }
+bool validS(int s) { return s >= 0 && s < MAXS; }
+bool validP(int p) { return p >= 0 && p < NPAT; }
+std::string readFile(const std::string& utf8path) {
+  std::ifstream f(fs::u8path(utf8path), std::ios::binary);
+  if (!f) return {};
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+bool writeFile(const std::string& utf8path, const void* d, size_t n) {
+  std::ofstream f(fs::u8path(utf8path), std::ios::binary);
+  if (!f) return false;
+  f.write((const char*)d, (std::streamsize)n);
+  return (bool)f;
+}
+std::string safeName(const std::string& n) {
+  std::string o;
+  for (unsigned char c : n) {
+    if (c >= 0x80 || std::isalnum(c) || c == '-' || c == '_' || c == ' ') o += (char)c;
+    if (o.size() >= 60) break;
+  }
+  while (!o.empty() && o.back() == ' ') o.pop_back();
+  return o.empty() ? std::string("campione") : o;
+}
+}  // namespace
+
+std::string Hub::samplesDir() {
+  std::string base;
+#ifdef _WIN32
+  PWSTR w = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &w)) && w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n - 1 : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
+    base = s;
+    CoTaskMemFree(w);
+  }
+#endif
+  if (base.empty()) {
+    const char* h = std::getenv("PASSO16_HOME");
+    if (!h) h = std::getenv("HOME");
+    base = std::string(h ? h : ".") + "/Documents";
+  }
+  std::string dir = base + "/PASSO-16/samples";
+  std::error_code ec;
+  fs::create_directories(fs::u8path(dir), ec);
+  return dir;
+}
+
+Hub::Hub(Engine& e) : eng_(e) {
+  demoModel(M_);
+  for (int t = 0; t < NT; t++) {
+    name_[t] = "Interno";
+    view_[t] = builtinSample(t);
+  }
+  publish();
+}
+
+Hub::~Hub() { stop(); }
+
+bool Hub::start(int firstPort) {
+  if (run_) return true;
+  run_ = true;
+  pumpThread_ = std::thread([this] { pump(); });
+  srv_ = std::make_unique<httplib::Server>();
+  auto& s = *srv_;
+  auto json = [](httplib::Response& r, const std::string& body) {
+    r.set_header("Cache-Control", "no-store");
+    r.set_content(body, "application/json; charset=utf-8");
+  };
+  s.Get("/", [](const httplib::Request&, httplib::Response& r) {
+    r.set_header("Cache-Control", "no-store");
+    r.set_content(builtinPage(), "text/html; charset=utf-8");
+  });
+  s.Get("/api/state", [this, json](const httplib::Request&, httplib::Response& r) { json(r, stateJson()); });
+  s.Get("/api/poll", [this, json](const httplib::Request&, httplib::Response& r) { json(r, pollJson()); });
+  s.Post("/api/cmd", [this, json](const httplib::Request& q, httplib::Response& r) { json(r, command(q.body)); });
+  s.Post("/api/sample", [this, json](const httplib::Request& q, httplib::Response& r) {
+    int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : -1;
+    json(r, loadSampleWav(t, q.has_param("name") ? q.get_param_value("name") : "campione", q.body));
+  });
+  s.Get("/api/wave", [this, json](const httplib::Request& q, httplib::Response& r) {
+    int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
+    int n = q.has_param("n") ? std::atoi(q.get_param_value("n").c_str()) : 600;
+    json(r, waveJson(t, n));
+  });
+  s.set_payload_max_length(200u * 1024 * 1024);
+  for (int p = firstPort; p < firstPort + 10; p++) {
+    if (s.bind_to_port("0.0.0.0", p)) {
+      port_ = p;
+      srvThread_ = std::thread([this] { srv_->listen_after_bind(); });
+      srv_->wait_until_ready();   // else a stop() right after start() (the validator does it) is lost
+      return true;
+    }
+  }
+  return false;
+}
+
+void Hub::stop() {
+  if (!run_) return;
+  run_ = false;
+  if (srv_) srv_->stop();
+  if (srvThread_.joinable()) srvThread_.join();
+  if (pumpThread_.joinable()) pumpThread_.join();
+  srv_.reset();
+}
+
+void Hub::publish() {
+  version_++;
+  eng_.models.back() = M_;
+  eng_.models.publish();
+}
+
+// one undo step per gesture: the same command on the same target within a second is one step
+void Hub::pushUndo(const std::string& key, int t, int s) {
+  std::string k = key + ":" + std::to_string(t) + ":" + std::to_string(s);
+  double now = nowSec();
+  if (k == undoKey_ && now - undoAt_ < 1.0) { undoAt_ = now; return; }
+  undoKey_ = k;
+  undoAt_ = now;
+  undo_.push_back(std::make_unique<Model>(M_));
+  if (undo_.size() > 60) undo_.pop_front();
+}
+
+void Hub::setSample(int t, Sample* s, const std::string& name, const std::string& path) {
+  Cmd c{Cmd::SAMPLE};
+  c.t = t;
+  c.sample = s;
+  if (!eng_.cmds.push(c)) { delete s; return; }
+  view_[t] = s ? s : builtinSample(t);
+  name_[t] = s ? name : "Interno";
+  path_[t] = s ? path : "";
+  version_++;
+}
+
+void Hub::pump() {
+  while (run_) {
+    Event e;
+    bool changed = false;
+    while (eng_.events.pop(e)) {
+      std::lock_guard<std::mutex> lk(mu_);
+      switch (e.type) {
+        case Event::REC_TRIG:
+          if (validP(e.pat) && validT(e.t) && validS(e.s) && !trig(e.pat, e.t, e.s).on) {
+            pushUndo("rec", -1, -1);
+            Trig& g = trig(e.pat, e.t, e.s);
+            g = Trig();
+            g.on = 1;
+            changed = true;
+          }
+          break;
+        case Event::CC_PARAM:
+          if (validT(e.t) && e.k >= 0 && e.k < NP) {
+            pushUndo("cc", e.t, e.k);
+            int v = clampParam(e.k, e.v);
+            if (validS(e.s) && validP(e.pat)) {
+              Trig& g = trig(e.pat, e.t, e.s);
+              if (!g.on) { g = Trig(); g.on = 1; }
+              g.lock[e.k] = (int8_t)v;
+              g.lockMask |= (uint16_t)(1u << e.k);
+            } else {
+              M_.trk[e.t].p[e.k] = (int16_t)v;
+            }
+            changed = true;
+          }
+          break;
+        case Event::FREE_SAMPLE: delete e.sample; break;
+        case Event::REC_DONE: {
+          int frames = e.v;
+          if (frames > 1000) {
+            auto* s = new Sample();
+            s->sr = e.t > 0 ? e.t : sr_;
+            s->L.assign(e.recL, e.recL + frames);
+            s->R.assign(e.recR, e.recR + frames);
+            trimLeadingSilence(*s);
+            int t = M_.selT;
+            std::string name = "Campionato " + std::to_string(++recCount_);
+            std::string path = samplesDir() + "/" + name + " " + std::to_string((long long)std::time(nullptr)) + ".wav";
+            auto wav = writeWavFloat(*s);
+            if (!writeFile(path, wav.data(), wav.size())) path.clear();
+            setSample(t, s, name, path);
+          }
+          delete[] e.recL;
+          delete[] e.recR;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      std::lock_guard<std::mutex> lk(mu_);
+      publish();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
+void Hub::writeModel(std::string& o, bool forHost) {
+  char b[64];
+  auto num = [&](const char* k, double v) { std::snprintf(b, sizeof b, "\"%s\":%g,", k, v); o += b; };
+  num("swing", M_.swing);
+  num("vol", M_.vol);
+  num("selT", M_.selT);
+  num("selS", M_.selS);
+  num("fill", M_.fill);
+  num("recLive", M_.recLive);
+  num("iplay", M_.internalPlay);
+  o += "\"tracks\":[";
+  for (int t = 0; t < NT; t++) {
+    const Track& k = M_.trk[t];
+    if (t) o += ',';
+    o += "{\"name\":" + jsonStr(std::string(k.name, strnlen(k.name, sizeof k.name)));
+    std::snprintf(b, sizeof b, ",\"mute\":%d,\"solo\":%d,\"ch\":%d,\"note\":%d,\"p\":[", k.mute, k.solo, k.midiCh, k.midiNote);
+    o += b;
+    for (int p = 0; p < NP; p++) { if (p) o += ','; o += std::to_string(k.p[p]); }
+    o += "],\"sample\":" + jsonStr(name_[t]);
+    if (forHost) o += ",\"path\":" + jsonStr(path_[t]);
+    else {
+      std::snprintf(b, sizeof b, ",\"frames\":%d,\"sr\":%g", view_[t]->frames(), view_[t]->sr);
+      o += b;
+    }
+    o += '}';
+  }
+  o += "],\"pats\":[";
+  for (int p = 0; p < NPAT; p++) {
+    if (p) o += ',';
+    o += "{\"len\":" + std::to_string(M_.pat[p].len) + ",\"trigs\":[";
+    bool first = true;
+    for (int t = 0; t < NT; t++)
+      for (int s = 0; s < MAXS; s++) {
+        const Trig& g = M_.pat[p].tr[t][s];
+        if (!g.on) continue;
+        if (!first) o += ',';
+        first = false;
+        std::snprintf(b, sizeof b, "[%d,%d,%d,%d,[", t, s, g.prob, g.cond);
+        o += b;
+        bool f2 = true;
+        for (int k = 0; k < NP; k++)
+          if (g.locked(k)) {
+            std::snprintf(b, sizeof b, "%s[%d,%d]", f2 ? "" : ",", k, g.lock[k]);
+            o += b;
+            f2 = false;
+          }
+        o += "]]";
+      }
+    o += "]}";
+  }
+  o += ']';
+}
+
+bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths) {
+  if (j.t != J::OBJ || j["tracks"].t != J::ARR || j["pats"].t != J::ARR) return false;
+  defaultModel(m);
+  m.swing = std::max(50, std::min(75, j["swing"].i(54)));
+  m.vol = std::max(0, std::min(100, j["vol"].i(80)));
+  m.fill = 0;
+  m.recLive = 0;
+  m.internalPlay = 0;
+  m.selT = std::max(0, std::min(NT - 1, j["selT"].i(0)));
+  m.selS = -1;
+  for (int t = 0; t < NT && t < (int)j["tracks"].size(); t++) {
+    const J& k = j["tracks"][t];
+    Track& tk = m.trk[t];
+    std::string nm = k["name"].str(tk.name);
+    std::memset(tk.name, 0, sizeof tk.name);
+    std::strncpy(tk.name, nm.c_str(), sizeof tk.name - 1);
+    tk.mute = (uint8_t)k["mute"].i();
+    tk.solo = (uint8_t)k["solo"].i();
+    tk.midiCh = (uint8_t)std::max(0, std::min(16, k["ch"].i()));
+    tk.midiNote = (uint8_t)std::max(0, std::min(127, k["note"].i(60)));
+    for (int p = 0; p < NP && p < (int)k["p"].size(); p++) tk.p[p] = (int16_t)clampParam(p, k["p"][p].i(kParams[p].def));
+    if (names) names[t] = k["sample"].str("Interno");
+    if (paths) paths[t] = k["path"].str("");
+  }
+  for (int p = 0; p < NPAT && p < (int)j["pats"].size(); p++) {
+    const J& P = j["pats"][p];
+    int len = P["len"].i(16);
+    m.pat[p].len = len == 32 || len == 48 || len == 64 ? len : 16;
+    for (size_t i = 0; i < P["trigs"].size(); i++) {
+      const J& g = P["trigs"][i];
+      int t = g[(size_t)0].i(-1), s = g[1].i(-1);
+      if (!validT(t) || !validS(s)) continue;
+      Trig& tg = m.pat[p].tr[t][s];
+      tg = Trig();
+      tg.on = 1;
+      tg.prob = (uint8_t)std::max(0, std::min(100, g[2].i(100)));
+      tg.cond = (uint8_t)std::max(0, std::min(kNumConds - 1, g[3].i(0)));
+      for (size_t l = 0; l < g[4].size(); l++) {
+        int k = g[4][l][(size_t)0].i(-1);
+        if (k < 0 || k >= NP) continue;
+        tg.lock[k] = (int8_t)clampParam(k, g[4][l][1].i());
+        tg.lockMask |= (uint16_t)(1u << k);
+      }
+    }
+  }
+  return true;
+}
+
+std::string Hub::saveState() {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::string o = "{\"passo16\":1,";
+  writeModel(o, true);
+  return o + "}";
+}
+
+bool Hub::loadState(const std::string& json) {
+  J j;
+  if (!parseJson(json, j)) return false;
+  auto m = std::make_unique<Model>();
+  std::string names[NT], paths[NT];
+  if (!readModel(j, *m, names, paths)) return false;
+  // read the samples outside the lock (files can be big)
+  Sample* loaded[NT] = {};
+  for (int t = 0; t < NT; t++) {
+    if (paths[t].empty()) continue;
+    std::string d = readFile(paths[t]);
+    if (!d.empty()) loaded[t] = parseWav((const uint8_t*)d.data(), d.size());
+  }
+  std::lock_guard<std::mutex> lk(mu_);
+  M_ = *m;
+  M_.reqSeq = eng_.models.front().reqSeq + 1;   // ask for pattern 1 again
+  M_.reqPattern = 0;
+  for (int t = 0; t < NT; t++) {
+    if (loaded[t]) setSample(t, loaded[t], names[t], paths[t]);
+    else if (path_[t].size() || view_[t] != builtinSample(t)) setSample(t, nullptr, "", "");
+  }
+  undo_.clear();
+  publish();
+  return true;
+}
+
+std::string Hub::stateJson() {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port_) + ",";
+  writeModel(o, false);
+  o += ",\"params\":[";
+  for (int k = 0; k < NP; k++) {
+    char b[160];
+    std::snprintf(b, sizeof b, "%s{\"k\":\"%s\",\"n\":%s,\"min\":%d,\"max\":%d,\"def\":%d}", k ? "," : "", kParams[k].key,
+                  jsonStr(kParams[k].name).c_str(), kParams[k].min, kParams[k].max, kParams[k].def);
+    o += b;
+  }
+  o += "],\"conds\":[";
+  for (int c = 0; c < kNumConds; c++) { if (c) o += ','; o += jsonStr(kCondNames[c]); }
+  o += "],\"undo\":" + std::to_string(undo_.size()) + ",\"clip\":" + (clip_ ? "1" : "0") + "}";
+  return o;
+}
+
+std::string Hub::pollJson() {
+  uint32_t v;
+  { std::lock_guard<std::mutex> lk(mu_); v = version_; }
+  char b[256];
+  std::snprintf(b, sizeof b,
+                "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d}", v,
+                (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
+                eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load());
+  return b;
+}
+
+std::string Hub::waveJson(int t, int points) {
+  if (!validT(t)) return "{\"ok\":false}";
+  points = std::max(50, std::min(4000, points));
+  std::lock_guard<std::mutex> lk(mu_);
+  const Sample* s = view_[t];
+  int n = s->frames();
+  std::string o = "{\"ok\":true,\"frames\":" + std::to_string(n) + ",\"sr\":" + std::to_string((int)s->sr) + ",\"peaks\":[";
+  char b[32];
+  for (int x = 0; x < points; x++) {
+    int a = (int)((int64_t)x * n / points), e = (int)((int64_t)(x + 1) * n / points);
+    float mn = 0, mx = 0;
+    int stepI = std::max(1, (e - a) / 64);
+    for (int i = a; i < e && i < n; i += stepI) {
+      float v = s->stereo() ? 0.5f * (s->L[i] + s->R[i]) : s->L[i];
+      mn = std::min(mn, v);
+      mx = std::max(mx, v);
+    }
+    std::snprintf(b, sizeof b, "%s%.3f,%.3f", x ? "," : "", mn, mx);
+    o += b;
+  }
+  return o + "]}";
+}
+
+std::string Hub::loadSampleWav(int t, const std::string& name, const std::string& wav) {
+  if (!validT(t)) return "{\"ok\":false,\"err\":\"traccia\"}";
+  std::string err;
+  Sample* s = parseWav((const uint8_t*)wav.data(), wav.size(), &err);
+  if (!s) return "{\"ok\":false,\"err\":" + jsonStr(err) + "}";
+  std::string nm = safeName(name);
+  std::string path = samplesDir() + "/" + nm + " " + std::to_string((long long)std::time(nullptr)) + ".wav";
+  if (!writeFile(path, wav.data(), wav.size())) path.clear();
+  std::lock_guard<std::mutex> lk(mu_);
+  setSample(t, s, nm, path);
+  return "{\"ok\":true,\"saved\":" + std::string(path.empty() ? "false" : "true") + "}";
+}
+
+std::string Hub::command(const std::string& body) {
+  J j;
+  if (!parseJson(body, j) || j.t != J::OBJ) return "{\"ok\":false,\"err\":\"json\"}";
+  const std::string c = j["c"].str();
+  const int p = j["p"].i(0), t = j["t"].i(-1), s = j["s"].i(-1), k = j["k"].i(-1), v = j["v"].i(0);
+  std::lock_guard<std::mutex> lk(mu_);
+  bool pub = true;
+  auto ok = [&]() { if (pub) publish(); return "{\"ok\":true,\"v\":" + std::to_string(version_) + "}"; };
+  auto bad = [](const char* why) { return std::string("{\"ok\":false,\"err\":\"") + why + "\"}"; };
+  const bool pts = validP(p) && validT(t) && validS(s);
+
+  if (c == "toggle" && pts) {
+    pushUndo(c, t, s);
+    Trig& g = trig(p, t, s);
+    if (g.on) g = Trig(); else { g = Trig(); g.on = 1; }
+    return ok();
+  }
+  if (c == "clear" && pts) { pushUndo(c, t, s); trig(p, t, s) = Trig(); return ok(); }
+  if (c == "param" && validT(t) && k >= 0 && k < NP) {
+    pushUndo(c, t, k);
+    M_.trk[t].p[k] = (int16_t)clampParam(k, v);
+    return ok();
+  }
+  if (c == "lock" && pts && k >= 0 && k < NP) {
+    pushUndo(c, t * 100 + s, k);
+    Trig& g = trig(p, t, s);
+    if (!g.on) { g = Trig(); g.on = 1; }
+    g.lock[k] = (int8_t)clampParam(k, v);
+    g.lockMask |= (uint16_t)(1u << k);
+    return ok();
+  }
+  if (c == "unlock" && pts && k >= 0 && k < NP) {
+    pushUndo(c, t * 100 + s, k);
+    trig(p, t, s).lockMask &= (uint16_t)~(1u << k);
+    return ok();
+  }
+  if (c == "unlockAll" && pts) { pushUndo(c, t, s); trig(p, t, s).lockMask = 0; return ok(); }
+  if ((c == "prob" || c == "cond") && pts) {
+    pushUndo(c, t, s);
+    Trig& g = trig(p, t, s);
+    if (!g.on) { g = Trig(); g.on = 1; }
+    if (c == "prob") g.prob = (uint8_t)std::max(0, std::min(100, v));
+    else g.cond = (uint8_t)std::max(0, std::min(kNumConds - 1, v));
+    return ok();
+  }
+  if (c == "select" && validT(t)) { M_.selT = t; M_.selS = validS(s) ? s : -1; return ok(); }
+  if (c == "pattern" && validP(v)) { M_.reqPattern = v; M_.reqSeq++; return ok(); }
+  if (c == "len" && validP(p)) {
+    pushUndo(c, p, 0);
+    M_.pat[p].len = v == 32 || v == 48 || v == 64 ? v : 16;
+    if (M_.selS >= M_.pat[p].len) M_.selS = -1;
+    return ok();
+  }
+  if (c == "copy" && validP(p)) { clip_ = std::make_unique<Pattern>(M_.pat[p]); version_++; pub = false; return ok(); }
+  if (c == "paste" && validP(p) && clip_) { pushUndo(c, p, 0); M_.pat[p] = *clip_; return ok(); }
+  if (c == "clearPat" && validP(p)) {
+    pushUndo(c, p, 0);
+    int len = M_.pat[p].len;
+    M_.pat[p] = Pattern();
+    M_.pat[p].len = len;
+    M_.selS = -1;
+    return ok();
+  }
+  if (c == "swing") { M_.swing = std::max(50, std::min(75, v)); return ok(); }
+  if (c == "vol") { M_.vol = std::max(0, std::min(100, v)); return ok(); }
+  if ((c == "mute" || c == "solo") && validT(t)) {
+    (c == "mute" ? M_.trk[t].mute : M_.trk[t].solo) = (uint8_t)(v != 0);
+    return ok();
+  }
+  if (c == "name" && validT(t)) {
+    std::string n = j["v"].str();
+    std::memset(M_.trk[t].name, 0, sizeof M_.trk[t].name);
+    std::strncpy(M_.trk[t].name, n.c_str(), sizeof M_.trk[t].name - 1);
+    return ok();
+  }
+  if (c == "midi" && validT(t)) {
+    M_.trk[t].midiCh = (uint8_t)std::max(0, std::min(16, j["ch"].i(0)));
+    M_.trk[t].midiNote = (uint8_t)std::max(0, std::min(127, j["note"].i(60)));
+    return ok();
+  }
+  if (c == "fill") { M_.fill = (uint8_t)(v != 0); return ok(); }
+  if (c == "rec") { M_.recLive = (uint8_t)(v != 0); return ok(); }
+  if (c == "iplay") { M_.internalPlay = (uint8_t)(v != 0); return ok(); }
+  if (c == "hit" && validT(t)) {
+    Cmd cm{Cmd::HIT};
+    cm.t = t;
+    cm.vel = (float)std::max(0.0, std::min(1.0, j["vel"].d(1)));
+    eng_.cmds.push(cm);
+    pub = false;
+    return ok();
+  }
+  if (c == "undo") {
+    if (undo_.empty()) return bad("niente da annullare");
+    uint32_t seq = M_.reqSeq;
+    int rp = M_.reqPattern, st = M_.selT;
+    M_ = *undo_.back();
+    undo_.pop_back();
+    M_.reqSeq = seq; M_.reqPattern = rp; M_.selT = st; M_.selS = -1;
+    undoKey_.clear();
+    return ok();
+  }
+  if (c == "demo") {
+    pushUndo(c, 0, 0);
+    uint32_t seq = M_.reqSeq;
+    demoModel(M_);
+    M_.reqSeq = seq + 1;
+    M_.reqPattern = 0;
+    for (int i = 0; i < NT; i++) if (view_[i] != builtinSample(i)) setSample(i, nullptr, "", "");
+    return ok();
+  }
+  if (c == "builtin" && validT(t)) { setSample(t, nullptr, "", ""); return ok(); }
+  if (c == "recStart") {
+    if (eng_.recording) return bad("sta già registrando");
+    int cap = (int)(sr_ * 30);
+    Cmd cm{Cmd::REC_START};
+    cm.recL = new float[cap];
+    cm.recR = new float[cap];
+    cm.recCap = cap;
+    cm.recSrc = v == 1 ? 1 : 0;
+    if (!eng_.cmds.push(cm)) { delete[] cm.recL; delete[] cm.recR; return bad("coda piena"); }
+    pub = false;
+    return ok();
+  }
+  if (c == "recStop") { eng_.cmds.push(Cmd{Cmd::REC_STOP}); pub = false; return ok(); }
+  if (c == "import") {
+    Model m;
+    std::string names[NT];
+    if (!readModel(j["data"], m, names, nullptr)) return bad("progetto non valido");
+    pushUndo(c, 0, 0);
+    uint32_t seq = M_.reqSeq;
+    M_ = m;
+    M_.reqSeq = seq + 1;
+    M_.reqPattern = 0;
+    return ok();
+  }
+  return bad("comando sconosciuto");
+}
+
+}  // namespace passo

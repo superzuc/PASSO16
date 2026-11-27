@@ -1,0 +1,358 @@
+#include "engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace passo {
+
+namespace {
+constexpr double PI = 3.141592653589793;
+inline int64_t floorDiv(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+inline int mod(int64_t a, int b) { int64_t r = a % b; return (int)(r < 0 ? r + b : r); }
+inline float softClip(float x) {
+  float a = std::fabs(x);
+  if (a <= 0.8f) return x;
+  float y = 0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f);
+  return x < 0 ? -y : y;
+}
+inline double cutHz(int v) { return 30.0 * std::pow(600.0, v / 127.0); }
+}  // namespace
+
+Engine::Engine() {
+  for (int i = 0; i < 3; i++) demoModel(models.raw(i));
+  for (int t = 0; t < NT; t++) {
+    slot_[t] = builtinSample(t);
+    sampleFrames[t] = slot_[t]->frames();
+    noteOffLeft_[t] = 0;
+  }
+}
+
+void Engine::prepare(double sr, int maxBlock) {
+  sr_ = sr > 0 ? sr : 48000;
+  maxBlock_ = std::max(64, maxBlock);
+  for (auto* b : {&busL_, &busR_, &dlyL_, &dlyR_, &rvbL_, &rvbR_}) b->assign(maxBlock_, 0.f);
+  delay_.prepare(sr_);
+  reverb_.prepare(sr_);
+  retired_.reserve(128);
+  hitsBlock_.reserve(1024);
+  for (auto& vv : voice_) for (auto& v : vv) v.active = false;
+  wasRolling_ = false;
+}
+
+void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
+  const Sample* s = slot_[t];
+  if (!s || s->frames() < 2) return;
+  Voice& cur = voice_[t][0];
+  if (cur.active) {   // mono track: the old note fades out in 4 ms
+    voice_[t][1] = cur;
+    voice_[t][1].fadeStep = (float)(1.0 / (sr_ * 0.004));
+  }
+  Voice v;
+  v.active = true;
+  v.s = s;
+  if (trig) { v.locks.lockMask = trig->lockMask; std::memcpy(v.locks.lock, trig->lock, sizeof v.locks.lock); }
+  auto P = [&](int k) { return eff(v, m, t, k); };
+  double rate = std::pow(2.0, P(P_TUNE) / 12.0) * s->sr / sr_;
+  int n = kSlices[std::max(0, std::min(5, P(P_SLICES)))];
+  int si = std::min(P(P_SLICE), n - 1);
+  double fr = s->frames(), sd = fr / n, s0 = si * sd;
+  double off = s0 + sd * P(P_START) / 128.0, rest = s0 + sd - off;
+  double len = P(P_LEN) >= 127 ? rest : rest * P(P_LEN) / 127.0;
+  if (len < 2) len = 2;
+  v.rev = P(P_REV) > 0;
+  v.start = off;
+  v.end = std::min(fr, off + len);
+  v.pos = v.rev ? v.end - 1 : off;
+  v.inc = v.rev ? -rate : rate;
+  double atk = std::pow(P(P_ATK) / 127.0, 2) * 1.5 + 0.002;
+  v.atkN = std::max(1, (int)(atk * sr_));
+  v.atkPos = 0;
+  v.env = 0;
+  int dec = P(P_DEC);
+  v.hold = dec >= 127;
+  if (!v.hold) {
+    double d = 0.01 + std::pow(dec / 127.0, 2) * 4.0;
+    v.decCoef = (float)std::exp(-1.0 / (d / 4.0 * sr_));
+    v.life = (int64_t)((atk + d * 1.4) * sr_);
+  } else {
+    v.life = -1;
+  }
+  v.fade = 1;
+  v.fadeStep = 0;
+  v.vel = vel;
+  v.filt.reset();
+  cur = v;
+  hits.fetch_or(1u << t, std::memory_order_relaxed);
+}
+
+void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, int from, int to) {
+  if (!v.active || from >= to) return;
+  const Sample& s = *v.s;
+  const int fr = s.frames();
+  const bool st = s.stereo();
+  const float level = eff(v, m, t, P_LEVEL) / 127.f * (eff(v, m, t, P_VEL) / 127.f) * v.vel;
+  const float pan = std::max(-1.f, std::min(1.f, eff(v, m, t, P_PAN) / 64.f));
+  float gL, gR;
+  if (st) { gL = pan <= 0 ? 1.f : 1.f - pan; gR = pan >= 0 ? 1.f : 1.f + pan; }
+  else {
+    double a = (pan + 1) * PI / 4;
+    gL = (float)std::min(1.0, std::cos(a) * 1.41421356);
+    gR = (float)std::min(1.0, std::sin(a) * 1.41421356);
+  }
+  const int cut = eff(v, m, t, P_CUT), res = eff(v, m, t, P_RES), ft = eff(v, m, t, P_FTYPE);
+  const bool useFilter = !(ft == 0 && cut >= 127 && res == 0);
+  if (useFilter && (cut != v.lastCut || res != v.lastRes || ft != v.lastType)) {
+    v.filt.set(cutHz(cut), 0.5 + res / 127.0 * 18.0, sr_, ft);
+    v.lastCut = cut; v.lastRes = res; v.lastType = ft;
+  }
+  const float dly = eff(v, m, t, P_DLY) / 127.f, rvb = eff(v, m, t, P_RVB) / 127.f;
+  const double edgeN = sr_ * 0.002, ainc = std::fabs(v.inc);
+  for (int i = from; i < to; i++) {
+    double p = v.pos;
+    if (v.rev ? p < v.start : p >= v.end) { v.active = false; break; }
+    int i0 = (int)p;
+    if (i0 >= fr - 1) i0 = fr - 2;
+    if (i0 < 0) i0 = 0;
+    float f = (float)(p - i0);
+    float l = s.L[i0] + (s.L[i0 + 1] - s.L[i0]) * f;
+    float r = st ? s.R[i0] + (s.R[i0 + 1] - s.R[i0]) * f : l;
+    v.pos += v.inc;
+    double dist = (v.rev ? p - v.start : v.end - p) / ainc;
+    float edge = dist < edgeN ? (float)(dist / edgeN) : 1.f;
+    if (v.atkPos < v.atkN) v.env = (float)v.atkPos++ / v.atkN;
+    else if (!v.hold) v.env = (v.atkPos == v.atkN ? (v.atkPos++, 1.f) : v.env * v.decCoef);
+    else v.env = 1.f;
+    if (v.life > 0 && --v.life == 0) { v.active = false; break; }
+    if (v.fadeStep > 0) { v.fade -= v.fadeStep; if (v.fade <= 0) { v.active = false; break; } }
+    float g = v.env * level * v.fade * edge;
+    if (useFilter) {
+      l = v.filt.run(0, l);
+      r = st ? v.filt.run(1, r) : l;
+    }
+    float ol = l * g * gL, orr = r * g * gR;
+    L[i] += ol; R[i] += orr;
+    dlyL_[i] += ol * dly; dlyR_[i] += orr * dly;
+    rvbL_[i] += ol * rvb; rvbR_[i] += orr * rvb;
+  }
+}
+
+void Engine::scheduleStep(int step, int offset, const Model& m, std::vector<MidiOut>* midiOut, double spp) {
+  const Pattern& P = m.pat[cur_];
+  const bool solo = anySolo(m);
+  for (int t = 0; t < NT; t++) {
+    const Trig& g = P.tr[t][step];
+    if (!g.on) continue;
+    uint64_t bit = 1ull << step;
+    if (skip_[t] & bit) { skip_[t] &= ~bit; continue; }
+    if (!audible(m, t, solo)) continue;
+    if (!condPasses(g.cond, loop_, m.fill != 0)) continue;
+    if (g.prob < 100 && rand01() * 100 >= g.prob) continue;
+    hitsBlock_.push_back({offset, t, g, 1.f, true});
+    const Track& k = m.trk[t];
+    if (k.midiCh && midiOut) {
+      uint8_t ch = (uint8_t)((k.midiCh - 1) & 15);
+      int tune = g.locked(P_TUNE) ? g.lock[P_TUNE] : k.p[P_TUNE];
+      int vel = (g.locked(P_VEL) ? g.lock[P_VEL] : k.p[P_VEL]);
+      uint8_t note = (uint8_t)std::max(0, std::min(127, k.midiNote + tune));
+      if (noteOffLeft_[t] > 0) { midiOut->push_back({offset, (uint8_t)(0x80 | noteOffMsg_[t][0]), noteOffMsg_[t][1], 0}); }
+      midiOut->push_back({offset, (uint8_t)(0x90 | ch), note, (uint8_t)std::max(1, std::min(127, vel))});
+      noteOffLeft_[t] = offset + std::max(1, (int)(0.25 / spp * 0.9));
+      noteOffMsg_[t][0] = ch;
+      noteOffMsg_[t][1] = note;
+    }
+  }
+}
+
+void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const float* inL, const float* inR,
+                     float* outL, float* outR, int n, std::vector<MidiOut>* midiOut) {
+  models.update();
+  const Model& m = models.front();
+  if (n > (int)busL_.size()) for (auto* b : {&busL_, &busR_, &dlyL_, &dlyR_, &rvbL_, &rvbR_}) b->assign(n, 0.f);
+  const double tempoV = tr.tempo > 1 ? tr.tempo : 120;
+  tempo.store(tempoV, std::memory_order_relaxed);
+  hitsBlock_.clear();
+
+  // commands from the hub
+  Cmd c;
+  while (cmds.pop(c)) {
+    switch (c.type) {
+      case Cmd::HIT: hitsBlock_.push_back({0, c.t, Trig(), c.vel, false}); break;
+      case Cmd::SAMPLE: {
+        const Sample* old = slot_[c.t];
+        slot_[c.t] = c.sample ? c.sample : builtinSample(c.t);
+        sampleFrames[c.t] = slot_[c.t]->frames();
+        if (old && !old->builtin) retired_.push_back(const_cast<Sample*>(old));
+        break;
+      }
+      case Cmd::REC_START:
+        if (recL_) { Event e{Event::REC_DONE}; e.recL = recL_; e.recR = recR_; e.v = 0; events.push(e); }
+        recL_ = c.recL; recR_ = c.recR; recCap_ = c.recCap; recPos_ = 0; recSrc_ = c.recSrc;
+        recording = true;
+        break;
+      case Cmd::REC_STOP:
+        if (recL_) {
+          Event e{Event::REC_DONE};
+          e.recL = recL_; e.recR = recR_; e.v = recPos_; e.t = (int)sr_;
+          events.push(e);
+          recL_ = recR_ = nullptr;
+        }
+        recording = false;
+        break;
+    }
+  }
+  // samples that were replaced go back to the hub once no voice plays them
+  for (size_t i = 0; i < retired_.size();) {
+    bool used = false;
+    for (auto& vv : voice_) for (auto& v : vv) if (v.active && v.s == retired_[i]) used = true;
+    if (!used) {
+      Event e{Event::FREE_SAMPLE};
+      e.sample = retired_[i];
+      if (events.push(e)) { retired_[i] = retired_.back(); retired_.pop_back(); continue; }
+    }
+    i++;
+  }
+
+  // pattern asked by the page
+  if (m.reqSeq != seenReq_) {
+    seenReq_ = m.reqSeq;
+    int r = std::max(0, std::min(NPAT - 1, m.reqPattern));
+    if (wasRolling_) queued_ = r == cur_ ? -1 : r;
+    else { cur_ = r; queued_ = -1; }
+  }
+
+  // clock: the host's when it plays, else our own if "play interno" is on
+  const bool host = tr.playing && tr.ppqValid;
+  hostPlaying.store(tr.playing, std::memory_order_relaxed);
+  const bool roll = host || (!tr.playing && m.internalPlay);
+  const double spp = tempoV / 60.0 / sr_;   // quarter notes per sample
+  double ppq0 = 0;
+  if (roll) {
+    if (host) ppq0 = tr.ppq;
+    else { if (!wasRolling_) intPpq_ = 0; ppq0 = intPpq_; }
+    bool resync = !wasRolling_ || std::fabs(ppq0 - expectPpq_) > 0.01;
+    if (resync) {
+      int len = m.pat[cur_].len;
+      nextAbs_ = (int64_t)std::ceil(ppq0 * 4 - 1e-7);
+      curStep_ = mod(nextAbs_, len);
+      loop_ = floorDiv(nextAbs_, len);
+      std::memset(skip_, 0, sizeof skip_);
+    }
+  } else if (wasRolling_) {
+    playStep = -1;
+    if (queued_ >= 0) { cur_ = queued_; queued_ = -1; }
+  }
+
+  // MIDI in: notes 36..51 play the tracks, CC 20..35 are the 16 knobs of the selected track
+  for (int i = 0; i < nMidi; i++) {
+    const MidiIn& e = midi[i];
+    int type = e.status & 0xF0;
+    int off = std::max(0, std::min(n - 1, e.offset));
+    if (type == 0x90 && e.d2 > 0 && e.d1 >= 36 && e.d1 < 36 + NT) {
+      int t = e.d1 - 36;
+      hitsBlock_.push_back({off, t, Trig(), e.d2 / 127.f, false});
+      if (m.recLive && roll) {
+        double at = ppq0 + off * spp;
+        int64_t nearest = (int64_t)std::llround(at * 4);
+        int64_t delta = nearest - nextAbs_;
+        int len = m.pat[cur_].len;
+        int s = mod(curStep_ + delta, len);
+        if (delta >= 0) skip_[t] |= 1ull << s;
+        Event ev{Event::REC_TRIG};
+        ev.t = t; ev.s = s; ev.pat = cur_; ev.v = e.d2;
+        events.push(ev);
+      }
+    } else if (type == 0xB0 && e.d1 >= 20 && e.d1 < 20 + NP) {
+      int k = e.d1 - 20;
+      Event ev{Event::CC_PARAM};
+      ev.k = k;
+      ev.v = kParams[k].min + (int)std::lround((kParams[k].max - kParams[k].min) * e.d2 / 127.0);
+      ev.t = m.selT; ev.s = m.selS; ev.pat = cur_;
+      events.push(ev);
+    }
+  }
+
+  // steps that fall in this block
+  if (roll) {
+    const double ppq1 = ppq0 + n * spp;
+    for (int guard = 0; guard < 4096; guard++) {
+      double t = nextAbs_ / 4.0 + ((nextAbs_ & 1) ? (m.swing - 50) / 50.0 * 0.25 : 0.0);
+      if (t >= ppq1) break;
+      int len = m.pat[cur_].len;
+      if (curStep_ >= len) { curStep_ = 0; loop_++; }
+      int off = std::max(0, std::min(n - 1, (int)std::floor((t - ppq0) / spp)));
+      scheduleStep(curStep_, off, m, midiOut, spp);
+      playStep.store(curStep_, std::memory_order_relaxed);
+      nextAbs_++;
+      if (++curStep_ >= len) {
+        curStep_ = 0;
+        loop_++;
+        std::memset(skip_, 0, sizeof skip_);
+        if (queued_ >= 0) { cur_ = queued_; queued_ = -1; loop_ = 0; }
+      }
+    }
+    expectPpq_ = ppq1;
+    if (!host) intPpq_ = ppq1;
+  }
+  wasRolling_ = roll;
+  rolling.store(roll, std::memory_order_relaxed);
+  curPattern.store(cur_, std::memory_order_relaxed);
+  queuedPattern.store(queued_, std::memory_order_relaxed);
+
+  // MIDI note offs
+  if (midiOut)
+    for (int t = 0; t < NT; t++)
+      if (noteOffLeft_[t] > 0) {
+        if (noteOffLeft_[t] < n) {
+          midiOut->push_back({noteOffLeft_[t], (uint8_t)(0x80 | noteOffMsg_[t][0]), noteOffMsg_[t][1], 0});
+          noteOffLeft_[t] = 0;
+        } else noteOffLeft_[t] -= n;
+      }
+
+  // render, starting the voices at their sample
+  std::stable_sort(hitsBlock_.begin(), hitsBlock_.end(), [](const Hit& a, const Hit& b) { return a.offset < b.offset; });
+  for (auto* b : {&busL_, &busR_, &dlyL_, &dlyR_, &rvbL_, &rvbR_}) std::fill(b->begin(), b->begin() + n, 0.f);
+  int pos = 0;
+  auto renderAll = [&](int to) {
+    for (int t = 0; t < NT; t++)
+      for (auto& v : voice_[t]) renderVoice(v, t, m, busL_.data(), busR_.data(), pos, to);
+    pos = to;
+  };
+  for (const Hit& h : hitsBlock_) {
+    renderAll(h.offset);
+    startVoice(h.t, h.hasTrig ? &h.trig : nullptr, h.vel, m);
+  }
+  renderAll(n);
+
+  double dsamp = std::min(2.0, 0.75 * 60.0 / tempoV) * sr_;
+  float lpCoef = (float)(1.0 - std::exp(-2 * PI * 3500.0 / sr_));
+  delay_.process(dlyL_.data(), dlyR_.data(), busL_.data(), busR_.data(), n, dsamp, 0.42f, lpCoef);
+  reverb_.process(rvbL_.data(), rvbR_.data(), busL_.data(), busR_.data(), n, 1.2f);
+
+  const float target = 0.5f * (float)std::pow(m.vol / 100.0, 1.5);   // headroom for 16 tracks
+  const float step = (target - masterGain_) / n;
+  for (int i = 0; i < n; i++) {
+    masterGain_ += step;
+    outL[i] = softClip(busL_[i] * masterGain_);
+    outR[i] = softClip(busR_[i] * masterGain_);
+  }
+
+  // resample: the output (or the side-chain input) into the record buffer
+  if (recL_) {
+    const float* sl = recSrc_ == 1 ? inL : outL;
+    const float* sr = recSrc_ == 1 ? (inR ? inR : inL) : outR;
+    int k = std::min(n, recCap_ - recPos_);
+    if (sl) for (int i = 0; i < k; i++) { recL_[recPos_ + i] = sl[i]; recR_[recPos_ + i] = sr[i]; }
+    else for (int i = 0; i < k; i++) recL_[recPos_ + i] = recR_[recPos_ + i] = 0;
+    recPos_ += k;
+    if (recPos_ >= recCap_) {
+      Event e{Event::REC_DONE};
+      e.recL = recL_; e.recR = recR_; e.v = recPos_; e.t = (int)sr_;
+      events.push(e);
+      recL_ = recR_ = nullptr;
+      recording = false;
+    }
+  }
+}
+
+}  // namespace passo
