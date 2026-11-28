@@ -22,7 +22,7 @@ class PadLeds {
   const std::string& status() const { return status_; }
   void note(int ch, int note, bool on);
 
-  // tests (not Windows): pretend a BeatStep is there and log what would be sent
+  // tests: pretend a BeatStep is there and log what would be sent (no real port opened)
   static void fakeDevice(bool present);
   std::vector<std::pair<int, int>> fakeSent;   // (status byte, note)
 

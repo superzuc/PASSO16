@@ -17,6 +17,7 @@ PadLeds::~PadLeds() { close(); }
 
 bool PadLeds::open() {
   if (isOpen()) return true;
+  if (gFake) { fakeOpen_ = true; status_ = "luci pad attive (finto)"; return true; }   // tests, any platform
 #ifdef _WIN32
   UINT n = midiOutGetNumDevs();
   bool found = false;
@@ -39,7 +40,6 @@ bool PadLeds::open() {
                   : "BeatStep non trovato";
   return false;
 #else
-  if (gFake) { fakeOpen_ = true; status_ = "luci pad attive (finto)"; return true; }
   status_ = "BeatStep non trovato";
   return false;
 #endif
@@ -58,6 +58,7 @@ void PadLeds::close() {
 
 void PadLeds::note(int ch, int note, bool on) {
   int st = (on ? 0x90 : 0x80) | (ch & 15);
+  if (fakeOpen_) { fakeSent.push_back({st, note}); return; }
 #ifdef _WIN32
   if (!handle_) return;
   DWORD msg = (DWORD)st | ((DWORD)(note & 127) << 8) | ((DWORD)(on ? 127 : 0) << 16);
@@ -65,8 +66,6 @@ void PadLeds::note(int ch, int note, bool on) {
     close();
     status_ = "BeatStep scollegato";
   }
-#else
-  if (fakeOpen_) fakeSent.push_back({st, note});
 #endif
 }
 
