@@ -84,6 +84,7 @@ void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
   v.filt.reset();
   cur = v;
   hits.fetch_or(1u << t, std::memory_order_relaxed);
+  ledHits.fetch_or(1u << t, std::memory_order_relaxed);
 }
 
 void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, int from, int to) {
@@ -248,8 +249,29 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     const MidiIn& e = midi[i];
     int type = e.status & 0xF0;
     int off = std::max(0, std::min(n - 1, e.offset));
-    if (type == 0x90 && e.d2 > 0 && e.d1 >= 36 && e.d1 < 36 + NT) {
+    const int ch = e.status & 0x0F;
+    if (type == 0x90 && e.d2 > 0 && e.d1 >= 36 && e.d1 < 36 + NT && ch >= 1 && ch <= 3) {
+      // pads on channel 2/3/4: select, mute, solo (no sound)
+      padMode.store(ch, std::memory_order_relaxed);
+      Event ev{ch == 1 ? Event::PAD_SELECT : ch == 2 ? Event::PAD_MUTE : Event::PAD_SOLO};
+      ev.t = e.d1 - 36;
+      events.push(ev);
+    } else if (type == 0xB0 && e.d1 == 7) {
+      // big knob: 8 zones = 8 patterns; while playing the change waits for the end of the loop
+      int zone = std::min(NPAT - 1, e.d2 * NPAT / 128);
+      if (zone != patZone_) {
+        patZone_ = zone;
+        if (roll) queued_ = zone == cur_ ? -1 : zone;
+        else { cur_ = zone; queued_ = -1; }
+      }
+    } else if (type == 0x90 && e.d2 > 0 && e.d1 >= 36 && e.d1 < 36 + NT) {
+      padMode.store(0, std::memory_order_relaxed);
       int t = e.d1 - 36;
+      if (m.padSelect && t != m.selT) {   // the encoders follow the pad you play
+        Event ev{Event::PAD_FOLLOW};
+        ev.t = t;
+        events.push(ev);
+      }
       hitsBlock_.push_back({off, t, Trig(), e.d2 / 127.f, false});
       if (m.recLive && roll) {
         double at = ppq0 + off * spp;

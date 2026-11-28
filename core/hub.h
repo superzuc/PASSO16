@@ -7,9 +7,11 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "engine.h"
 #include "json.h"
+#include "leds.h"
 
 namespace httplib { class Server; }
 
@@ -38,11 +40,13 @@ class Hub {
   std::string waveJson(int t, int points);
 
   static std::string samplesDir();   // Documenti/PASSO-16/samples
+  std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
 
  private:
   void publish();                    // mu_ held
   void pushUndo(const std::string& key, int t, int s);
   void pump();
+  void updateLeds();               // pump thread
   void setSample(int t, Sample* s, const std::string& name, const std::string& path);   // mu_ held
   void writeModel(std::string& o, bool forHost);
   bool readModel(const J& j, Model& m, std::string* names, std::string* paths);
@@ -60,6 +64,13 @@ class Hub {
   uint32_t version_ = 1;
   double sr_ = 48000;
   int recCount_ = 0;
+
+  PadLeds leds_;
+  uint32_t ledState_ = 0;            // pads lit right now
+  int ledCh_ = 0;                    // channel they were lit on
+  double ledUntil_[NT] = {};         // play mode: flash end
+  double ledRetry_ = 0;
+  std::string ledStatus_;            // mu_
 
   std::unique_ptr<httplib::Server> srv_;
   std::thread srvThread_, pumpThread_;

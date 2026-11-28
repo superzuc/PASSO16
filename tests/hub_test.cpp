@@ -24,6 +24,7 @@ int main() {
 #else
   setenv("PASSO16_HOME", "/tmp/passo16home", 1);
 #endif
+  PadLeds::fakeDevice(true);
   auto ep = std::make_unique<Engine>(); Engine& e = *ep; e.prepare(48000, 256);
   auto hp = std::make_unique<Hub>(e); Hub& h = *hp; h.setSampleRate(48000); h.start(18092);
   Transport tr; tr.sampleRate = 48000; tr.tempo = 120; tr.ppqValid = true;
@@ -84,6 +85,27 @@ int main() {
   h.command("{\"c\":\"euclid\",\"p\":2,\"t\":4,\"k\":5,\"r\":2}"); run(e, tr, 1);
   { int c = 0, first = -1; for (int s = 0; s < 16; s++) if (e.models.front().pat[2].tr[4][s].on) { c++; if (first < 0) first = s; }
     CHECK(c == 5 && first == 2); }
+  // playing a pad selects its track (padSelect on by default)
+  run(e, tr, 1, {{0, 0x90, 36 + 12, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().selT == 12);
+  h.command("{\"c\":\"padsel\",\"v\":0}"); run(e, tr, 1);
+  run(e, tr, 1, {{0, 0x90, 36 + 1, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().selT == 12);
+  h.command("{\"c\":\"padsel\",\"v\":1}"); run(e, tr, 1);
+  // BeatStep pads on channel 2/3/4: select, mute, solo; big knob (CC 7) = pattern
+  run(e, tr, 1, {{0, 0x91, 36 + 6, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().selT == 6 && e.padMode == 1);
+  run(e, tr, 1, {{0, 0x92, 36 + 3, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().trk[3].mute == 1 && e.padMode == 2);
+  run(e, tr, 1, {{0, 0x92, 36 + 3, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().trk[3].mute == 0);
+  run(e, tr, 1, {{0, 0x93, 36 + 9, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+  CHECK(e.models.front().trk[9].solo == 1);
+  { std::this_thread::sleep_for(std::chrono::milliseconds(40)); bool lit = false;
+    for (auto& m : h.ledLog()) if (m.first == 0x93 && m.second == 36 + 9) lit = true;
+    CHECK(lit); }   // solo mode: the soloed pad is lit on channel 4
+  run(e, tr, 1, {{0, 0xB0, 7, 100}});   // stopped: zone 6 right away
+  CHECK(e.curPattern == 6);
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);

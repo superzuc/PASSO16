@@ -131,6 +131,9 @@ void Hub::stop() {
   if (srvThread_.joinable()) srvThread_.join();
   if (pumpThread_.joinable()) pumpThread_.join();
   srv_.reset();
+  for (int t = 0; t < NT; t++) if (ledState_ >> t & 1) leds_.note(ledCh_, 36 + t, false);   // pads dark
+  ledState_ = 0;
+  leds_.close();
 }
 
 void Hub::publish() {
@@ -192,6 +195,22 @@ void Hub::pump() {
             changed = true;
           }
           break;
+        case Event::PAD_SELECT:   // pad of the selected track again: back to the whole track
+          if (validT(e.t)) {
+            if (M_.selT == e.t) M_.selS = -1;
+            else { M_.selT = e.t; M_.selS = -1; }
+            changed = true;
+          }
+          break;
+        case Event::PAD_FOLLOW:
+          if (validT(e.t) && M_.selT != e.t) { M_.selT = e.t; M_.selS = -1; changed = true; }
+          break;
+        case Event::PAD_MUTE:
+          if (validT(e.t)) { M_.trk[e.t].mute ^= 1; changed = true; }
+          break;
+        case Event::PAD_SOLO:
+          if (validT(e.t)) { M_.trk[e.t].solo ^= 1; changed = true; }
+          break;
         case Event::FREE_SAMPLE: delete e.sample; break;
         case Event::REC_DONE: {
           int frames = e.v;
@@ -218,7 +237,52 @@ void Hub::pump() {
       std::lock_guard<std::mutex> lk(mu_);
       publish();
     }
+    updateLeds();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
+// BeatStep pads: play mode = flash with the track's hits (you see what is playing),
+// select = the selected track, mute = the muted tracks, solo = the soloed ones
+void Hub::updateLeds() {
+  double now = nowSec();
+  if (!leds_.isOpen()) {
+    if (now >= ledRetry_) {
+      ledRetry_ = now + 3;
+      leds_.open();
+      ledState_ = 0;
+      std::lock_guard<std::mutex> lk(mu_);
+      ledStatus_ = leds_.status();
+    }
+    eng_.ledHits.exchange(0);
+    return;
+  }
+  const int mode = eng_.padMode.load();
+  uint32_t hitBits = eng_.ledHits.exchange(0), want = 0;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (int t = 0; t < NT; t++) {
+      bool on = false;
+      if (mode == 0) { if (hitBits >> t & 1) ledUntil_[t] = now + 0.07; on = now < ledUntil_[t]; }
+      else if (mode == 1) on = M_.selT == t;
+      else if (mode == 2) on = M_.trk[t].mute != 0;
+      else on = M_.trk[t].solo != 0;
+      if (on) want |= 1u << t;
+    }
+  }
+  if (mode != ledCh_) {   // switched with CHAN + pad: clear the old channel's lights
+    for (int t = 0; t < NT; t++) if (ledState_ >> t & 1) leds_.note(ledCh_, 36 + t, false);
+    ledState_ = 0;
+    ledCh_ = mode;
+  }
+  for (int t = 0; t < NT; t++) {
+    bool w = want >> t & 1, h = ledState_ >> t & 1;
+    if (w != h) { std::lock_guard<std::mutex> lk(mu_); leds_.note(mode, 36 + t, w); }
+  }
+  ledState_ = want;
+  if (!leds_.isOpen()) {
+    std::lock_guard<std::mutex> lk(mu_);
+    ledStatus_ = leds_.status();
   }
 }
 
@@ -232,6 +296,7 @@ void Hub::writeModel(std::string& o, bool forHost) {
   num("fill", M_.fill);
   num("recLive", M_.recLive);
   num("iplay", M_.internalPlay);
+  num("padSel", M_.padSelect);
   o += "\"tracks\":[";
   for (int t = 0; t < NT; t++) {
     const Track& k = M_.trk[t];
@@ -283,6 +348,7 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
   m.fill = 0;
   m.recLive = 0;
   m.internalPlay = 0;
+  m.padSelect = (uint8_t)j["padSel"].i(1);
   m.selT = std::max(0, std::min(NT - 1, j["selT"].i(0)));
   m.selS = -1;
   for (int t = 0; t < NT && t < (int)j["tracks"].size(); t++) {
@@ -375,13 +441,15 @@ std::string Hub::stateJson() {
 
 std::string Hub::pollJson() {
   uint32_t v;
-  { std::lock_guard<std::mutex> lk(mu_); v = version_; }
+  std::string led;
+  { std::lock_guard<std::mutex> lk(mu_); v = version_; led = ledStatus_; }
   char b[256];
   std::snprintf(b, sizeof b,
-                "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d}", v,
+                "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d,\"mode\":%d,", v,
                 (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
-                eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load());
-  return b;
+                eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load(),
+                eng_.padMode.load());
+  return std::string(b) + "\"led\":" + jsonStr(led) + "}";
 }
 
 std::string Hub::waveJson(int t, int points) {
@@ -503,6 +571,7 @@ std::string Hub::command(const std::string& body) {
   if (c == "fill") { M_.fill = (uint8_t)(v != 0); return ok(); }
   if (c == "rec") { M_.recLive = (uint8_t)(v != 0); return ok(); }
   if (c == "iplay") { M_.internalPlay = (uint8_t)(v != 0); return ok(); }
+  if (c == "padsel") { M_.padSelect = (uint8_t)(v != 0); return ok(); }
   if (c == "hit" && validT(t)) {
     Cmd cm{Cmd::HIT};
     cm.t = t;

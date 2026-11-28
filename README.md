@@ -58,6 +58,23 @@ Da Arturia MIDI Control Center, modalità CNTRL, su un preset:
 Gli encoder muovono le 16 manopole della traccia selezionata nella pagina; se nella pagina hai
 selezionato uno step (Shift+clic) scrivono i p-lock su quello step.
 
+**CHAN + pad** (sul BeatStep) cambia il canale dei pad, e PASSO-16 lo usa per cambiare cosa fanno:
+
+| CHAN + | Canale | I pad… | Si accendono |
+| --- | --- | --- | --- |
+| pad 1 | 1 | suonano le tracce | coi colpi del pattern |
+| pad 2 | 2 | selezionano la traccia (ripremi la stessa = traccia intera) | sulla traccia selezionata |
+| pad 3 | 3 | mute | sulle tracce mute |
+| pad 4 | 4 | solo | sulle tracce in solo |
+
+La **manopola grande** (CC 7 in modalità controller) sceglie il pattern: 8 zone = P1…P8, mentre
+suona il cambio parte a fine giro.
+
+Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI classico di Windows
+una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep
+(REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
+riga Output del BeatStep). L'ingresso invece resta acceso. Lo stato si legge nel pannello.
+
 ## Build
 
 ```

@@ -41,7 +41,7 @@ void defaultModel(Model& m) {
     for (auto& row : P.tr) for (auto& g : row) g = Trig();
   }
   m.swing = 54; m.vol = 80; m.selT = 0; m.selS = -1;
-  m.reqPattern = 0; m.reqSeq = 0; m.fill = 0; m.recLive = 0; m.internalPlay = 0;
+  m.reqPattern = 0; m.reqSeq = 0; m.fill = 0; m.recLive = 0; m.internalPlay = 0; m.padSelect = 1;
   for (int t = 0; t < NT; t++) {
     Track& k = m.trk[t];
     for (int p = 0; p < NP; p++) k.p[p] = (int16_t)kParams[p].def;

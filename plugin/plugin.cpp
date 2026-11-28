@@ -1,7 +1,9 @@
 // PASSO-16 VST3: a 16-track sample groovebox as an instrument plug-in.
 //
-//   MIDI in   notes 36..51 play tracks 1..16 (the BeatStep pads), CC 20..35 move the 16 knobs of
-//             the selected track or step (the BeatStep encoders; VST3 gets CCs through IMidiMapping)
+//   MIDI in   notes 36..51 play tracks 1..16 (the BeatStep pads; on channel 2/3/4 they select /
+//             mute / solo the track instead), CC 20..35 move the 16 knobs of the selected track or
+//             step (the encoders; VST3 gets CCs through IMidiMapping), CC 7 picks the pattern (big knob)
+//   lights    the BeatStep pads light up with the hits (core/leds.h, its own MIDI out)
 //   audio out stereo; optional side-chain in ("Ingresso") for sampling
 //   MIDI out  per-track notes for external synths (REAPER routes them; Ableton ignores VST3 MIDI out)
 //
@@ -44,7 +46,7 @@ namespace passo {
 static const FUID kProcUID(0x6216741E, 0x05B943E5, 0x92C9DC6D, 0x76C6C4F4);
 static const FUID kCtrlUID(0xF58495A7, 0x848F4710, 0x93A25700, 0x89E8B38B);
 
-enum : ParamID { PID_OPEN = 0, PID_CC0 = 100 };   // PID_CC0 + k = encoder k (CC 20 + k), hidden
+enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
 
 //------------------------------------------------------------------------ processor
 class Proc : public AudioEffect {
@@ -135,11 +137,12 @@ class Proc : public AudioEffect {
         IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
         if (!q) continue;
         ParamID id = q->getParameterId();
-        if (id < PID_CC0 || id >= PID_CC0 + NP) continue;
+        int cc = id == PID_KNOB ? 7 : (id >= PID_CC0 && id < PID_CC0 + NP) ? 20 + (int)(id - PID_CC0) : -1;
+        if (cc < 0) continue;
         int32 off;
         ParamValue v;
         if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue)
-          midiIn_.push_back({off, 0xB0, (uint8_t)(20 + (id - PID_CC0)), (uint8_t)std::lround(v * 127)});
+          midiIn_.push_back({off, 0xB0, (uint8_t)cc, (uint8_t)std::lround(v * 127)});
       }
     }
     if (data.inputEvents) {
@@ -236,6 +239,7 @@ class Ctrl : public EditControllerEx1, public IMidiMapping {
       for (int i = 0; name[i] && i < 127; i++) w[i] = (Steinberg::char16)name[i];
       parameters.addParameter(w, nullptr, 0, 0, ParameterInfo::kIsHidden, PID_CC0 + k);
     }
+    parameters.addParameter(STR16("Pattern (manopola grande)"), nullptr, 0, 0, ParameterInfo::kIsHidden, PID_KNOB);
     return kResultOk;
   }
 
@@ -260,7 +264,9 @@ class Ctrl : public EditControllerEx1, public IMidiMapping {
   // the BeatStep encoders: CC 20..35 on any channel -> hidden parameters
   tresult PLUGIN_API getMidiControllerAssignment(int32 busIndex, int16 /*channel*/, CtrlNumber cc,
                                                  ParamID& id) SMTG_OVERRIDE {
-    if (busIndex != 0 || cc < 20 || cc >= 20 + NP) return kResultFalse;
+    if (busIndex != 0) return kResultFalse;
+    if (cc == 7) { id = PID_KNOB; return kResultTrue; }   // the big knob: pattern
+    if (cc < 20 || cc >= 20 + NP) return kResultFalse;
     id = PID_CC0 + (cc - 20);
     return kResultTrue;
   }

@@ -46,7 +46,7 @@ struct Cmd {
 
 // audio -> hub
 struct Event {
-  enum Type { REC_TRIG, CC_PARAM, FREE_SAMPLE, REC_DONE } type;
+  enum Type { REC_TRIG, CC_PARAM, FREE_SAMPLE, REC_DONE, PAD_SELECT, PAD_MUTE, PAD_SOLO, PAD_FOLLOW } type;
   int t = 0, s = 0, k = 0, v = 0, pat = 0;
   Sample* sample = nullptr;      // FREE_SAMPLE
   float* recL = nullptr;         // REC_DONE (v = frames)
@@ -68,7 +68,11 @@ class Engine {
   // read by the page (poll)
   std::atomic<int> curPattern{0}, queuedPattern{-1}, playStep{-1};
   std::atomic<bool> rolling{false}, hostPlaying{false}, recording{false};
-  std::atomic<uint32_t> hits{0};
+  std::atomic<uint32_t> hits{0};      // for the page (it takes them)
+  std::atomic<uint32_t> ledHits{0};   // for the BeatStep pad lights (the hub takes them)
+  // what the BeatStep pads do, from the MIDI channel they send on (CHAN + pad on the BeatStep):
+  // 0 = play (ch 1), 1 = select track (ch 2), 2 = mute (ch 3), 3 = solo (ch 4)
+  std::atomic<int> padMode{0};
   std::atomic<double> tempo{120};
   std::atomic<int> sampleFrames[NT];
 
@@ -125,6 +129,7 @@ class Engine {
   double intPpq_ = 0;          // own clock (host stopped, internal play)
   uint64_t skip_[NT] = {};     // steps just recorded live: do not play them again in this pass
   uint32_t rng_ = 22222;
+  int patZone_ = -1;           // big BeatStep knob (CC 7): which of the 8 patterns it points at
   float masterGain_ = 0.8f;
   int noteOffLeft_[NT];
   uint8_t noteOffMsg_[NT][2];

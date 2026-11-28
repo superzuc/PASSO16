@@ -62,6 +62,7 @@ struct Model {
   int reqPattern = 0;      // pattern asked by the page; the engine switches at the end of the loop
   uint32_t reqSeq = 0;
   uint8_t fill = 0, recLive = 0, internalPlay = 0;
+  uint8_t padSelect = 1;   // playing a pad also selects its track (the encoders follow)
 };
 
 void defaultModel(Model& m);

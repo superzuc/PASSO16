@@ -148,7 +148,9 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
       <span class="lbl">Uscita MIDI traccia</span>
       <label class="fld">Canale <select id="mch"></select></label>
       <label class="fld">Nota <input id="mnote" type="number" min="0" max="127"></label>
-      <span class="lbl">BeatStep: pad = note 36–51, encoder = CC 20–35</span>
+      <button id="padsel" class="tog" title="Suonando un pad del BeatStep selezioni la sua traccia: gli encoder la modificano subito">Il pad seleziona la traccia</button>
+      <span class="lbl">BeatStep: pad = note 36–51, encoder = CC 20–35, manopola grande = pattern</span>
+      <span class="lbl" id="bsmode"></span>
     </div>
   </div>
   <div class="box" id="ctl">
@@ -174,6 +176,9 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
     <li>Condizioni: 1:2 = suona al 1° giro ogni 2, 3:4 = al 3° ogni 4, Fill = solo col tasto Fill acceso</li>
     <li>Trascina un file audio (wav, mp3, aiff…) sul display o su un nome traccia per caricarlo: viene salvato in Documenti\PASSO-16\samples</li>
     <li>Euclideo: scegli quanti colpi distribuire sugli step del pattern, la rotazione sposta il punto di partenza. Riscrive la traccia selezionata (Ctrl+Z per tornare indietro)</li>
+    <li>BeatStep: con <b>Il pad seleziona la traccia</b> acceso, il pad che suoni diventa la traccia selezionata e gli encoder la modificano subito</li>
+    <li>BeatStep, <b>CHAN + pad</b> cambia cosa fanno i pad: pad 1 = suonano, pad 2 = selezionano la traccia (ripremi la stessa per tornare alla traccia intera), pad 3 = mute, pad 4 = solo. I pad si accendono: coi colpi, con la traccia selezionata, con le tracce mute o in solo</li>
+    <li>Manopola grande del BeatStep: sceglie il pattern (8 zone), mentre suona cambia a fine giro</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
   </ul>
 </details>
@@ -209,7 +214,7 @@ async function flush(){sending=true;while(sendQ.length){const o=sendQ.shift();
 let throttle={};
 function cmdThrottled(key,o){const t=throttle[key];if(t){t.o=o;return}throttle[key]={o};cmd(o);setTimeout(()=>{const x=throttle[key];delete throttle[key];if(x.o!==o)cmd(x.o)},35)}
 async function loadState(){try{S=await api('/api/state');PR=S.params;CONDS=S.conds;setOnline(true);
-  if(st!==S.selT&&!dragging){} renderAll()}catch(e){setOnline(false)}}
+  if(!sendQ.length&&!sending){st=S.selT;ss=S.selS}renderAll()}catch(e){setOnline(false)}}
 function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?'plugin collegato · porta '+(S?S.port:''):'plugin non raggiungibile';
   if(!v)status('Apri REAPER o Ableton con PASSO-16 su una traccia: questa pagina si ricollega da sola')}
 let lastV=0,fetchingState=false;
@@ -241,6 +246,7 @@ function renderLive(p){
   const col=p.roll&&p.step>=0&&Math.floor(p.step/16)===pg?p.step%16:-1;
   if(col!==phCol){if(phCol>=0)for(let t=0;t<NT;t++)cells[t][phCol].classList.remove('ph');if(col>=0)for(let t=0;t<NT;t++)cells[t][col].classList.add('ph');phCol=col}
   if(p.hits)for(let t=0;t<NT;t++)if(p.hits>>t&1){const l=heads[t].querySelector('.led');l.classList.add('hit');setTimeout(()=>l.classList.remove('hit'),90)}
+  $('#bsmode').textContent='Pad: '+['suonano','selezionano la traccia','mute','solo'][p.mode||0]+' · '+(p.led||'');
   $('#tempo').textContent=p.tempo.toFixed(2);$('#clock').textContent=p.host?'DAW in play':(p.roll?'play interno':'fermo');
   $('#play').classList.toggle('on',!!(S&&S.iplay));$('#play span').textContent=S&&S.iplay?'Stop':'Play';$('#pico').setAttribute('d',S&&S.iplay?'M2 2h10v10H2z':'M2 1l11 6-11 6z');
   document.querySelectorAll('#pats .sq').forEach((b,i)=>{b.classList.toggle('cur',i===p.pat);b.classList.toggle('q',i===p.q)});
@@ -322,7 +328,7 @@ new ResizeObserver(()=>drawWave()).observe($('#wavebox'));
 function renderPats(){$('#pats').innerHTML=S.pats.map((p,i)=>`<button class="sq${i===pi()?' cur':''}${i===poll.q?' q':''}${p.trigs.length?' has':''}" data-i="${i}">P${i+1}</button>`).join('');
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
-function renderTop(){$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
+function renderTop(){$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
 function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll)}
 
 $('#play').onclick=()=>{if(!S)return;S.iplay=S.iplay?0:1;cmd({c:'iplay',v:S.iplay});if(S.iplay&&poll.host)status('La DAW è già in play: PASSO-16 segue lei');renderLive(poll)};
@@ -341,6 +347,7 @@ $('#tname').oninput=e=>{const v=e.target.value.toUpperCase()||'TRACCIA';S.tracks
 $('#mch').innerHTML='<option value="0">off</option>'+Array.from({length:16},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('');
 const sendMidi=()=>{const k=S.tracks[st];k.ch=+$('#mch').value;k.note=Math.max(0,Math.min(127,+$('#mnote').value||60));cmd({c:'midi',t:st,ch:k.ch,note:k.note})};
 $('#mch').onchange=sendMidi;$('#mnote').onchange=sendMidi;
+$('#padsel').onclick=()=>{S.padSel=S.padSel?0:1;cmd({c:'padsel',v:S.padSel});renderTop();status(S.padSel?'Il pad che suoni diventa la traccia selezionata: gli encoder la modificano':'I pad suonano soltanto: la traccia la scegli nel pannello o con CHAN + pad 2')};
 $('#bprev').onclick=()=>cmd({c:'hit',t:st});
 $('#bint').onclick=()=>cmd({c:'builtin',t:st});
 // generatore euclideo: stessi conti dell'hub, applicati subito qui per vedere il risultato
