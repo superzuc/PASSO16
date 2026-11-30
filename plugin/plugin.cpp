@@ -46,7 +46,10 @@ namespace passo {
 static const FUID kProcUID(0x6216741E, 0x05B943E5, 0x92C9DC6D, 0x76C6C4F4);
 static const FUID kCtrlUID(0xF58495A7, 0x848F4710, 0x93A25700, 0x89E8B38B);
 
-enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
+enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200, PID_PATTERN = 300 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
+// PID_PATTERN: "Pattern" P1..P8, set by the host (automation, a script like the GL-8 bridge in
+// REAPER) or by a MIDI Program Change 0..7. Like the knob: while it plays the change waits for
+// the end of the loop.
 
 //------------------------------------------------------------------------ processor
 class Proc : public AudioEffect {
@@ -137,10 +140,15 @@ class Proc : public AudioEffect {
         IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
         if (!q) continue;
         ParamID id = q->getParameterId();
-        int cc = id == PID_KNOB ? 7 : (id >= PID_CC0 && id < PID_CC0 + NP) ? 20 + (int)(id - PID_CC0) : -1;
-        if (cc < 0) continue;
         int32 off;
         ParamValue v;
+        if (id == PID_PATTERN) {   // pattern P1..P8: a program change for the engine
+          if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue)
+            midiIn_.push_back({off, 0xC0, (uint8_t)std::lround(std::max(0.0, std::min(1.0, v)) * (NPAT - 1)), 0});
+          continue;
+        }
+        int cc = id == PID_KNOB ? 7 : (id >= PID_CC0 && id < PID_CC0 + NP) ? 20 + (int)(id - PID_CC0) : -1;
+        if (cc < 0) continue;
         if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue)
           midiIn_.push_back({off, 0xB0, (uint8_t)cc, (uint8_t)std::lround(v * 127)});
       }
@@ -240,6 +248,17 @@ class Ctrl : public EditControllerEx1, public IMidiMapping {
       parameters.addParameter(w, nullptr, 0, 0, ParameterInfo::kIsHidden, PID_CC0 + k);
     }
     parameters.addParameter(STR16("Pattern (manopola grande)"), nullptr, 0, 0, ParameterInfo::kIsHidden, PID_KNOB);
+    // "Pattern" P1..P8: what the host and MIDI Program Change use
+    auto* pat = new StringListParameter(STR16("Pattern"), PID_PATTERN, nullptr,
+                                        ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange);
+    for (int i = 0; i < NPAT; i++) {
+      char name[8];
+      std::snprintf(name, sizeof name, "P%d", i + 1);
+      Steinberg::Vst::String128 w{};
+      for (int c = 0; name[c] && c < 7; c++) w[c] = (Steinberg::char16)name[c];
+      pat->appendString(w);
+    }
+    parameters.addParameter(pat);
     return kResultOk;
   }
 
@@ -266,6 +285,7 @@ class Ctrl : public EditControllerEx1, public IMidiMapping {
                                                  ParamID& id) SMTG_OVERRIDE {
     if (busIndex != 0) return kResultFalse;
     if (cc == 7) { id = PID_KNOB; return kResultTrue; }   // the big knob: pattern
+    if (cc == kCtrlProgramChange) { id = PID_PATTERN; return kResultTrue; }   // Program Change 0..7 = P1..P8
     if (cc < 20 || cc >= 20 + NP) return kResultFalse;
     id = PID_CC0 + (cc - 20);
     return kResultTrue;

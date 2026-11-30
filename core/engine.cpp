@@ -256,6 +256,13 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
       Event ev{ch == 1 ? Event::PAD_SELECT : ch == 2 ? Event::PAD_MUTE : Event::PAD_SOLO};
       ev.t = e.d1 - 36;
       events.push(ev);
+    } else if (type == 0xC0) {
+      // pattern from the host ("Pattern" parameter / Program Change): straight to that one, while
+      // playing at the end of the loop. The knob zone is forgotten, so the knob works again after
+      int r = std::max(0, std::min(NPAT - 1, (int)e.d1));
+      patZone_ = -1;
+      if (roll) queued_ = r == cur_ ? -1 : r;
+      else { cur_ = r; queued_ = -1; }
     } else if (type == 0xB0 && e.d1 == 7) {
       // big knob: 8 zones = 8 patterns; while playing the change waits for the end of the loop
       int zone = std::min(NPAT - 1, e.d2 * NPAT / 128);

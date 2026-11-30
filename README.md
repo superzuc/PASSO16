@@ -70,6 +70,10 @@ selezionato uno step (Shift+clic) scrivono i p-lock su quello step.
 La **manopola grande** (CC 7 in modalità controller) sceglie il pattern: 8 zone = P1…P8, mentre
 suona il cambio parte a fine giro.
 
+Il pattern si cambia anche dalla DAW: il parametro **Pattern** (P1…P8, automatizzabile) o un MIDI
+**Program Change** 0…7 sulla traccia. Anche qui, mentre suona, il cambio parte a fine giro. È quello
+che usa il looper GL-8 in REAPER (riga della drum machine nella scaletta → Pattern, e il pannello Suoni).
+
 Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI classico di Windows
 una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep
 (REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
