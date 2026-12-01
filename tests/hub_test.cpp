@@ -52,6 +52,12 @@ int main() {
   std::this_thread::sleep_for(std::chrono::milliseconds(50)); run(e, tr, 1);
   CHECK(e.models.front().pat[0].tr[0][4].on == 1);
   tr.playing = false; run(e, tr, 1);
+  // host not calling process(): the page still sees the pattern change right away
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  h.command("{\"c\":\"pattern\",\"v\":5}");
+  CHECK(e.curPattern == 5 && h.pollJson().find("\"live\":0") != std::string::npos);
+  run(e, tr, 1);
+  CHECK(e.curPattern == 5);
   // pattern switch while stopped: immediate
   h.command("{\"c\":\"pattern\",\"v\":3}"); run(e, tr, 1);
   CHECK(e.curPattern == 3);

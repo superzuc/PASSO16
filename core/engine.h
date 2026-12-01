@@ -74,6 +74,12 @@ class Engine {
   // 0 = play (ch 1), 1 = select track (ch 2), 2 = mute (ch 3), 3 = solo (ch 4)
   std::atomic<int> padMode{0};
   std::atomic<double> tempo{120};
+  // when the host last called process() (seconds, steady clock). Some hosts (REAPER with the
+  // transport stopped, a track not armed) do not run the plug-in at all: the hub then answers
+  // the page itself, so the interface keeps working.
+  std::atomic<double> lastProcess{0};
+  static double now();
+  bool processing() const { return now() - lastProcess.load(std::memory_order_relaxed) < 0.25; }
   std::atomic<int> sampleFrames[NT];
 
   const Sample* sampleOf(int t) const { return slot_[t]; }   // audio thread only

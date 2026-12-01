@@ -445,10 +445,10 @@ std::string Hub::pollJson() {
   { std::lock_guard<std::mutex> lk(mu_); v = version_; led = ledStatus_; }
   char b[256];
   std::snprintf(b, sizeof b,
-                "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d,\"mode\":%d,", v,
+                "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d,\"mode\":%d,\"live\":%d,", v,
                 (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
                 eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load(),
-                eng_.padMode.load());
+                eng_.padMode.load(), (int)eng_.processing());
   return std::string(b) + "\"led\":" + jsonStr(led) + "}";
 }
 
@@ -534,7 +534,14 @@ std::string Hub::command(const std::string& body) {
     return ok();
   }
   if (c == "select" && validT(t)) { M_.selT = t; M_.selS = validS(s) ? s : -1; return ok(); }
-  if (c == "pattern" && validP(v)) { M_.reqPattern = v; M_.reqSeq++; return ok(); }
+  if (c == "pattern" && validP(v)) {
+    M_.reqPattern = v;
+    M_.reqSeq++;
+    // the host is not running the plug-in (stopped transport): switch now for the page; the
+    // engine does the same when it runs again (stopped = immediate)
+    if (!eng_.processing()) { eng_.curPattern.store(v); eng_.queuedPattern.store(-1); }
+    return ok();
+  }
   if (c == "len" && validP(p)) {
     pushUndo(c, p, 0);
     M_.pat[p].len = v == 32 || v == 48 || v == 64 ? v : 16;

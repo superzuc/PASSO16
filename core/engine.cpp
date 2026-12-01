@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -18,6 +19,11 @@ inline float softClip(float x) {
 }
 inline double cutHz(int v) { return 30.0 * std::pow(600.0, v / 127.0); }
 }  // namespace
+
+double Engine::now() {
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
 
 Engine::Engine() {
   for (int i = 0; i < 3; i++) demoModel(models.raw(i));
@@ -167,6 +173,7 @@ void Engine::scheduleStep(int step, int offset, const Model& m, std::vector<Midi
 
 void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const float* inL, const float* inR,
                      float* outL, float* outR, int n, std::vector<MidiOut>* midiOut) {
+  lastProcess.store(now(), std::memory_order_relaxed);
   models.update();
   const Model& m = models.front();
   if (n > (int)busL_.size()) for (auto* b : {&busL_, &busR_, &dlyL_, &dlyR_, &rvbL_, &rvbR_}) b->assign(n, 0.f);

@@ -197,7 +197,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
 const $=s=>document.querySelector(s);
 const NT=16,SL=[1,2,4,8,16,32],KEYS='qwertyuiasdfghjk';
 let S=null,PR=[],CONDS=[],poll={v:0,roll:0,host:0,step:-1,pat:0,q:-1,tempo:120},online=false;
-let st=0,ss=-1,pg=0,dragging=0,phCol=-1,wave=null,waveFor='';
+let idleTold=0,st=0,ss=-1,pg=0,dragging=0,phCol=-1,wave=null,waveFor='';
 const FMT={tune:v=>(v>0?'+':'')+v,len:v=>v>=127?'INF':v,slices:v=>SL[v],slice:v=>v+1,rev:v=>v?'ON':'OFF',
   pan:v=>v==0?'C':(v<0?'L'+(-v):'R'+v),ftype:v=>['LP','HP','BP'][v],dec:v=>v>=127?'INF':v};
 const fmt=(k,v)=>(FMT[k]||(x=>x))(v);
@@ -246,6 +246,9 @@ function renderLive(p){
   const col=p.roll&&p.step>=0&&Math.floor(p.step/16)===pg?p.step%16:-1;
   if(col!==phCol){if(phCol>=0)for(let t=0;t<NT;t++)cells[t][phCol].classList.remove('ph');if(col>=0)for(let t=0;t<NT;t++)cells[t][col].classList.add('ph');phCol=col}
   if(p.hits)for(let t=0;t<NT;t++)if(p.hits>>t&1){const l=heads[t].querySelector('.led');l.classList.add('hit');setTimeout(()=>l.classList.remove('hit'),90)}
+  $('#clock').title=p.live?'':'La DAW non sta facendo girare il plugin';
+  if(!p.live&&!p.host&&!idleTold){idleTold=1;status('La DAW è ferma e non fa girare il plugin: pattern e modifiche funzionano, ma per sentire i pad e Ascolta in REAPER arma la traccia (o attiva il monitor)')}
+  if(p.live)idleTold=0;
   $('#bsmode').textContent='Pad: '+['suonano','selezionano la traccia','mute','solo'][p.mode||0]+' · '+(p.led||'');
   $('#tempo').textContent=p.tempo.toFixed(2);$('#clock').textContent=p.host?'DAW in play':(p.roll?'play interno':'fermo');
   $('#play').classList.toggle('on',!!(S&&S.iplay));$('#play span').textContent=S&&S.iplay?'Stop':'Play';$('#pico').setAttribute('d',S&&S.iplay?'M2 2h10v10H2z':'M2 1l11 6-11 6z');
