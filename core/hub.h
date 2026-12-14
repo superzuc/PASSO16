@@ -58,6 +58,8 @@ class Hub {
   std::string indexBank(const std::string& name);
   std::string loadLibraryFile(int t, const std::string& rel);
   void setSample(int t, Sample* s, const std::string& name, const std::string& path);   // mu_ held
+  void setRR(int t, int idx, Sample* s, const std::string& name, const std::string& path);   // mu_ held
+  void clearRR(int t);   // mu_ held
   void writeModel(std::string& o, bool forHost);
   bool readModel(const J& j, Model& m, std::string* names, std::string* paths);
   Trig& trig(int p, int t, int s) { return M_.pat[p].tr[t][s]; }
@@ -70,6 +72,7 @@ class Hub {
   double undoAt_ = 0;
   std::unique_ptr<Pattern> clip_;
   std::string name_[NT], path_[NT];
+  std::string rrName_[NT][NRR], rrPath_[NT][NRR];   // round-robin alternatives (empty name = free)
   std::string bank_ = "Interna";   // last bank loaded or saved (shown in the page)
   const Sample* view_[NT];           // what each track plays (for the waveform); freed only by the engine's FREE
   uint32_t version_ = 1;

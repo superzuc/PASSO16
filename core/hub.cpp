@@ -43,6 +43,14 @@ bool writeFile(const std::string& utf8path, const void* d, size_t n) {
   f.write((const char*)d, (std::streamsize)n);
   return (bool)f;
 }
+// p is inside base (no "..", no absolute paths out of the library)
+bool insideDirPub(const fs::path& base, const fs::path& p) {
+  std::error_code ec;
+  fs::path b = fs::weakly_canonical(base, ec), q = fs::weakly_canonical(p, ec);
+  auto bi = b.begin(), qi = q.begin();
+  for (; bi != b.end(); ++bi, ++qi) if (qi == q.end() || *bi != *qi) return false;
+  return true;
+}
 std::string safeName(const std::string& n) {
   std::string o;
   for (unsigned char c : n) {
@@ -210,7 +218,7 @@ void Hub::pump() {
               Trig& g = trig(e.pat, e.t, e.s);
               if (!g.on) { g = Trig(); g.on = 1; }
               g.lock[e.k] = (int8_t)v;
-              g.lockMask |= (uint16_t)(1u << e.k);
+              g.lockMask |= (1u << e.k);
             } else {
               M_.trk[e.t].p[e.k] = (int16_t)v;
             }
@@ -328,6 +336,15 @@ void Hub::writeModel(std::string& o, bool forHost) {
     std::snprintf(b, sizeof b, ",\"mute\":%d,\"solo\":%d,\"ch\":%d,\"note\":%d,\"p\":[", k.mute, k.solo, k.midiCh, k.midiNote);
     o += b;
     for (int p = 0; p < NP; p++) { if (p) o += ','; o += std::to_string(k.p[p]); }
+    o += "],\"choke\":" + std::to_string(k.choke) + ",\"rrMode\":" + std::to_string(k.rrMode) + ",\"rr\":[";
+    bool f1 = true;
+    for (int i = 0; i < NRR; i++) {
+      if (rrName_[t][i].empty()) continue;
+      o += std::string(f1 ? "" : ",") + "{\"i\":" + std::to_string(i) + ",\"name\":" + jsonStr(rrName_[t][i]);
+      if (forHost) o += ",\"path\":" + jsonStr(rrPath_[t][i]);
+      o += "}";
+      f1 = false;
+    }
     o += "],\"sample\":" + jsonStr(name_[t]);
     if (forHost) o += ",\"path\":" + jsonStr(path_[t]);
     else {
@@ -384,6 +401,8 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
     tk.solo = (uint8_t)k["solo"].i();
     tk.midiCh = (uint8_t)std::max(0, std::min(16, k["ch"].i()));
     tk.midiNote = (uint8_t)std::max(0, std::min(127, k["note"].i(60)));
+    tk.choke = (uint8_t)std::max(0, std::min(4, k["choke"].i(0)));
+    tk.rrMode = (uint8_t)std::max(0, std::min(2, k["rrMode"].i(0)));
     for (int p = 0; p < NP && p < (int)k["p"].size(); p++) tk.p[p] = (int16_t)clampParam(p, k["p"][p].i(kParams[p].def));
     if (names) names[t] = k["sample"].str("Interno");
     if (paths) paths[t] = k["path"].str("");
@@ -405,7 +424,7 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
         int k = g[4][l][(size_t)0].i(-1);
         if (k < 0 || k >= NP) continue;
         tg.lock[k] = (int8_t)clampParam(k, g[4][l][1].i());
-        tg.lockMask |= (uint16_t)(1u << k);
+        tg.lockMask |= (1u << k);
       }
     }
   }
@@ -419,6 +438,21 @@ std::string Hub::saveState() {
   return o + "}";
 }
 
+void Hub::setRR(int t, int idx, Sample* s, const std::string& name, const std::string& path) {
+  Cmd c{Cmd::RR};
+  c.t = t;
+  c.idx = idx;
+  c.sample = s;
+  if (!eng_.cmds.push(c)) { delete s; return; }
+  rrName_[t][idx] = s ? name : "";
+  rrPath_[t][idx] = s ? path : "";
+  version_++;
+}
+
+void Hub::clearRR(int t) {
+  for (int i = 0; i < NRR; i++) if (!rrName_[t][i].empty()) setRR(t, i, nullptr, "", "");
+}
+
 bool Hub::loadState(const std::string& json) {
   J j;
   if (!parseJson(json, j)) return false;
@@ -427,10 +461,20 @@ bool Hub::loadState(const std::string& json) {
   if (!readModel(j, *m, names, paths)) return false;
   // read the samples outside the lock (files can be big)
   Sample* loaded[NT] = {};
+  Sample* rrLoaded[NT][NRR] = {};
+  std::string rrNames[NT][NRR], rrPaths[NT][NRR];
   for (int t = 0; t < NT; t++) {
-    if (paths[t].empty()) continue;
-    std::string d = readFile(paths[t]);
-    if (!d.empty()) loaded[t] = parseWav((const uint8_t*)d.data(), d.size());
+    if (!paths[t].empty()) {
+      std::string d = readFile(paths[t]);
+      if (!d.empty()) loaded[t] = parseWav((const uint8_t*)d.data(), d.size());
+    }
+    const J& rr = j["tracks"][(size_t)t]["rr"];
+    for (size_t i = 0; i < rr.size() && i < (size_t)NRR; i++) {
+      rrNames[t][i] = rr[i]["name"].str();
+      rrPaths[t][i] = rr[i]["path"].str();
+      std::string d = rrPaths[t][i].empty() ? std::string() : readFile(rrPaths[t][i]);
+      if (!d.empty()) rrLoaded[t][i] = parseWav((const uint8_t*)d.data(), d.size());
+    }
   }
   std::lock_guard<std::mutex> lk(mu_);
   M_ = *m;
@@ -439,6 +483,8 @@ bool Hub::loadState(const std::string& json) {
   for (int t = 0; t < NT; t++) {
     if (loaded[t]) setSample(t, loaded[t], names[t], paths[t]);
     else if (path_[t].size() || view_[t] != builtinSample(t)) setSample(t, nullptr, "", "");
+    clearRR(t);
+    for (int i = 0; i < NRR; i++) if (rrLoaded[t][i]) setRR(t, i, rrLoaded[t][i], rrNames[t][i], rrPaths[t][i]);
   }
   undo_.clear();
   publish();
@@ -539,12 +585,12 @@ std::string Hub::command(const std::string& body) {
     Trig& g = trig(p, t, s);
     if (!g.on) { g = Trig(); g.on = 1; }
     g.lock[k] = (int8_t)clampParam(k, v);
-    g.lockMask |= (uint16_t)(1u << k);
+    g.lockMask |= (1u << k);
     return ok();
   }
   if (c == "unlock" && pts && k >= 0 && k < NP) {
     pushUndo(c, t * 100 + s, k);
-    trig(p, t, s).lockMask &= (uint16_t)~(1u << k);
+    trig(p, t, s).lockMask &= ~(1u << k);
     return ok();
   }
   if (c == "unlockAll" && pts) { pushUndo(c, t, s); trig(p, t, s).lockMask = 0; return ok(); }
@@ -654,6 +700,24 @@ std::string Hub::command(const std::string& body) {
   }
   if (c == "indexBank") { std::string r = indexBank(j["name"].str()); if (!r.empty()) return bad(r.c_str()); return ok(); }
   if (c == "libLoad" && validT(t)) { std::string r = loadLibraryFile(t, j["path"].str()); if (!r.empty()) return bad(r.c_str()); return ok(); }
+  if (c == "choke" && validT(t)) { pushUndo(c, t, 0); M_.trk[t].choke = (uint8_t)std::max(0, std::min(4, v)); return ok(); }
+  if (c == "rrMode" && validT(t)) { pushUndo(c, t, 0); M_.trk[t].rrMode = (uint8_t)std::max(0, std::min(2, v)); return ok(); }
+  if (c == "rrAdd" && validT(t)) {
+    int idx = -1;
+    for (int i = 0; i < NRR && idx < 0; i++) if (rrName_[t][i].empty()) idx = i;
+    if (idx < 0) return bad("massimo 8 suoni alternativi");
+    std::string rel = j["path"].str();
+    fs::path base = fs::u8path(baseDir()), full = base / fs::u8path(rel);
+    if (rel.empty() || !insideDirPub(base, full)) return bad("percorso non valido");
+    std::string err, d = readFile(full.u8string());
+    Sample* s = d.empty() ? nullptr : parseWav((const uint8_t*)d.data(), d.size(), &err);
+    if (!s) return bad(d.empty() ? "file non trovato" : err.c_str());
+    setRR(t, idx, s, fs::u8path(rel).stem().u8string(), full.u8string());
+    if (!M_.trk[t].rrMode) M_.trk[t].rrMode = 1;   // adding one means you want it
+    return ok();
+  }
+  if (c == "rrRemove" && validT(t) && v >= 0 && v < NRR) { setRR(t, v, nullptr, "", ""); return ok(); }
+  if (c == "rrClear" && validT(t)) { clearRR(t); return ok(); }
   if (c == "builtin" && validT(t)) { setSample(t, nullptr, "", ""); return ok(); }
   if (c == "recStart") {
     if (eng_.recording) return bad("sta già registrando");
@@ -837,6 +901,9 @@ std::string Hub::loadBank(const std::string& name) {
       std::memset(M_.trk[t].name, 0, sizeof M_.trk[t].name);
       std::strncpy(M_.trk[t].name, defaultTrackName(t), sizeof M_.trk[t].name - 1);
       for (int k = 0; k < NP; k++) M_.trk[t].p[k] = (int16_t)kParams[k].def;
+      M_.trk[t].choke = 0;
+      M_.trk[t].rrMode = 0;
+      clearRR(t);
     }
     bank_ = name;
     return "";
@@ -867,6 +934,14 @@ std::string Hub::loadBank(const std::string& name) {
     std::strncpy(tk.name, nm.c_str(), sizeof tk.name - 1);
     for (int k = 0; k < NP; k++)   // the kit's settings, or the defaults (no leftovers from the old kit)
       tk.p[k] = (int16_t)clampParam(k, k < (int)sl["p"].size() ? sl["p"][(size_t)k].i(kParams[k].def) : kParams[k].def);
+    tk.choke = (uint8_t)std::max(0, std::min(4, sl["choke"].i(0)));
+    tk.rrMode = (uint8_t)std::max(0, std::min(2, sl["rrMode"].i(0)));
+    clearRR(t);
+    for (size_t i = 0; i < sl["rr"].size() && i < (size_t)NRR; i++) {
+      fs::path rf = dir / fs::u8path(sl["rr"][i].str());
+      if (!insideDir(dir, rf)) continue;
+      if (Sample* rs = readWavFile(rf.u8string(), nullptr)) setRR(t, (int)i, rs, stemOf(rf.u8string()), rf.u8string());
+    }
     loaded++;
   }
   if (!loaded) return "nessun suono caricato dalla banca";
@@ -900,8 +975,19 @@ std::string Hub::saveBank(const std::string& name, bool overwrite) {
       auto wav = writeWavFloat(*view_[t]);
       if (!writeFile(dest, wav.data(), wav.size())) return "non riesco a scrivere i file della banca";
     }
+    std::string rrList;
+    for (int i = 0, n = 0; i < NRR; i++) {
+      if (rrName_[t][i].empty()) continue;
+      char rpre[16];
+      std::snprintf(rpre, sizeof rpre, "%02d_rr%d_", t + 1, ++n);
+      std::string rfile = rpre + safeName(rrName_[t][i]) + ".wav";
+      std::string rorig = readFile(rrPath_[t][i]);
+      if (rorig.empty() || !writeFile((dir / fs::u8path(rfile)).u8string(), rorig.data(), rorig.size())) continue;
+      rrList += (rrList.empty() ? "" : ",") + jsonStr(rfile);
+    }
     o += std::string(t ? "," : "") + "{\"t\":" + std::to_string(t) + ",\"file\":" + jsonStr(file) +
-         ",\"name\":" + jsonStr(tname) + ",\"p\":[";
+         ",\"name\":" + jsonStr(tname) + ",\"choke\":" + std::to_string(tk.choke) +
+         ",\"rrMode\":" + std::to_string(tk.rrMode) + ",\"rr\":[" + rrList + "],\"p\":[";
     for (int k = 0; k < NP; k++) o += (k ? "," : "") + std::to_string(tk.p[k]);
     o += "]}";
   }

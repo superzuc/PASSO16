@@ -107,7 +107,11 @@ dialog input[type=text]{width:100%}
 .llist h3{margin:0;padding:8px 10px 4px;font-size:12px;font-weight:500;color:var(--mute);position:sticky;top:0;background:var(--key)}
 .llist button{display:block;width:100%;text-align:left;border:0;border-radius:0;background:none;height:34px}
 .llist button:hover{background:var(--key2)}.llist button.on{color:var(--acc);font-weight:700}
-#bdmsg{min-height:20px;color:var(--acc)}dialog p{margin:0 0 10px;font-size:14px;color:var(--mute)}
+#bdmsg{min-height:20px;color:var(--acc)}
+.rrlist{display:flex;flex-wrap:wrap;gap:6px;width:100%}
+.rrlist span{display:inline-flex;align-items:center;gap:4px;background:var(--key);border:1px solid var(--line);border-radius:6px;padding:0 0 0 8px;font-size:13px}
+.rrlist button{height:28px;width:28px;padding:0;border:0;background:none}
+.th .cg{font:500 11px "IBM Plex Mono",monospace;color:var(--mute)}dialog p{margin:0 0 10px;font-size:14px;color:var(--mute)}
 @media(max-width:1000px){.panel{grid-template-columns:minmax(0,1fr)}.knobs{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.sq.q{animation:none;background:var(--acc);color:#fff}.led{transition:none}}
 </style>
@@ -127,7 +131,7 @@ dialog input[type=text]{width:100%}
 <section class="row2">
   <div class="grp"><span class="lbl">Pattern</span><div class="grp" id="pats"></div></div>
   <div class="grp"><span class="lbl">Lunghezza</span><select id="plen"><option>16</option><option>32</option><option>48</option><option>64</option></select></div>
-  <div class="grp"><span class="lbl">Pagina</span><div class="grp" id="pages"></div></div>
+  <div class="grp"><span class="lbl">Pagina</span><div class="grp" id="pages"></div><button id="follow" class="tog" title="La pagina segue lo step che sta suonando">Segui</button></div>
   <div class="grp"><span class="lbl">Banca</span><select id="bank" aria-label="Banca suoni"></select><button id="bsave">Salva come…</button><button id="bimport">Importa…</button></div>
   <div class="grp"><button id="pcopy">Copia</button><button id="ppaste" disabled>Incolla</button><button id="pclear">Svuota</button><button id="undo" title="Ctrl+Z">Annulla</button><button id="proj">Progetto</button></div>
 </section>
@@ -145,6 +149,12 @@ dialog input[type=text]{width:100%}
       <button id="bmic" title="Registra l'ingresso side-chain del plugin (instradalo dalla DAW)">Registra ingresso</button>
       <button id="bprev">Ascolta</button>
       <button id="bint">Suono interno</button>
+    </div>
+    <div class="midi">
+      <label class="fld">Choke <select id="choke"><option value="0">nessuno</option><option value="1">gruppo 1</option><option value="2">gruppo 2</option><option value="3">gruppo 3</option><option value="4">gruppo 4</option></select></label>
+      <label class="fld">Round-robin <select id="rrmode"><option value="0">off</option><option value="1">ciclo</option><option value="2">casuale</option></select></label>
+      <button id="rradd">+ suono…</button><button id="rrclear">Svuota</button>
+      <span class="rrlist" id="rrlist"></span>
     </div>
     <div class="midi" id="euc">
       <span class="lbl">Euclideo</span>
@@ -165,6 +175,7 @@ dialog input[type=text]{width:100%}
     <div id="stepbar"></div>
     <div class="krow"><span class="lbl">Sorgente e livello · encoder 1–8</span><div class="knobs" id="k1"></div></div>
     <div class="krow"><span class="lbl">Filtro, inviluppo, effetti, velocity · encoder 9–16</span><div class="knobs" id="k2"></div></div>
+    <div class="krow"><span class="lbl">Colore · CC 36</span><div class="knobs" id="k3"></div></div>
   </div>
 </section>
 <p id="status" aria-live="polite"></p>
@@ -190,6 +201,10 @@ dialog input[type=text]{width:100%}
     <li>Banca: il menu cambia tutti i suoni insieme (con nomi e parametri del kit). Le banche sono cartelle in Documenti\PASSO-16\banche</li>
     <li>Salva come…: salva i 16 suoni attuali, con i loro parametri, come banca nuova. Importa…: scegli dei file audio (anche tutti quelli di una cartella) e li assegno alle tracce in base al nome</li>
     <li>Libreria…: tutti i suoni in Documenti\PASSO-16 (banche, campioni caricati, pack). Clic su un suono = va sulla traccia selezionata e lo senti</li>
+    <li>Choke: le tracce dello stesso gruppo si zittiscono a vicenda (hat chiuso taglia l'aperto)</li>
+    <li>Round-robin: “+ suono…” aggiunge fino a 8 suoni alternativi alla traccia; ciclo = a turno, casuale = a caso. Ottimo per hat e snare meno “macchina”</li>
+    <li>Livello: 100 = volume originale, 127 = +6 dB. Saturazione: scalda e spinge il suono. Tutti e due con p-lock</li>
+    <li>Lunghezza 32/48/64: gli step oltre il 16 sono nelle pagine 2–4 (o frecce ← →). “Segui” fa scorrere la pagina con lo step che suona</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
   </ul>
 </details>
@@ -223,7 +238,7 @@ dialog input[type=text]{width:100%}
 const $=s=>document.querySelector(s);
 const NT=16,SL=[1,2,4,8,16,32],KEYS='qwertyuiasdfghjk';
 let S=null,PR=[],CONDS=[],poll={v:0,roll:0,host:0,step:-1,pat:0,q:-1,tempo:120},online=false;
-let idleTold=0,st=0,ss=-1,pg=0,dragging=0,phCol=-1,wave=null,waveFor='';
+let follow=0,idleTold=0,st=0,ss=-1,pg=0,dragging=0,phCol=-1,wave=null,waveFor='';
 const FMT={tune:v=>(v>0?'+':'')+v,len:v=>v>=127?'INF':v,slices:v=>SL[v],slice:v=>v+1,rev:v=>v?'ON':'OFF',
   pan:v=>v==0?'C':(v<0?'L'+(-v):'R'+v),ftype:v=>['LP','HP','BP'][v],dec:v=>v>=127?'INF':v};
 const fmt=(k,v)=>(FMT[k]||(x=>x))(v);
@@ -264,11 +279,12 @@ function setTrigLocal(t,s,g){const a=pat().trigs,i=a.findIndex(x=>x[0]===t&&x[1]
 function audible(t){const solo=S.tracks.some(k=>k.solo);return solo?S.tracks[t].solo:!S.tracks[t].mute}
 function renderGrid(){if(!S)return;const P=pat(),M=trigMap();
   nums.forEach((e,c)=>{e.textContent=pg*16+c+1;e.classList.toggle('beat',c%4===0)});
-  for(let t=0;t<NT;t++){const k=S.tracks[t],h=heads[t];h.querySelector('.nm').textContent=k.name;h.classList.toggle('sel',t===st);h.classList.toggle('muted',!audible(t));
+  for(let t=0;t<NT;t++){const k=S.tracks[t],h=heads[t];h.querySelector('.nm').textContent=k.name+(k.choke?' ·'+k.choke:'');h.title=k.choke?'Choke gruppo '+k.choke:'';h.classList.toggle('sel',t===st);h.classList.toggle('muted',!audible(t));
     h.querySelector('.m').classList.toggle('on',!!k.mute);h.querySelector('.s').classList.toggle('on',!!k.solo);
     cells[t].forEach((e,c)=>{const s=pg*16+c,g=M[t*100+s];e.className='cell'+((c>>2)%2?' g2':'')+(t===st?' rs':'')+(s>=P.len?' ol':'')+(g?' on':'')+(g&&g[4].length?' lk':'')+(g&&(g[2]<100||g[3])?' cd':'')+(t===st&&s===ss?' sl':'')+(s===poll.step&&poll.roll?' ph':'')})}
   phCol=poll.roll&&Math.floor(poll.step/16)===pg?poll.step%16:-1}
 function renderLive(p){
+  if(follow&&p.roll&&p.step>=0&&S&&Math.floor(p.step/16)!==pg&&Math.floor(p.step/16)<pat().len/16){pg=Math.floor(p.step/16);renderGrid();renderPats()}
   const col=p.roll&&p.step>=0&&Math.floor(p.step/16)===pg?p.step%16:-1;
   if(col!==phCol){if(phCol>=0)for(let t=0;t<NT;t++)cells[t][phCol].classList.remove('ph');if(col>=0)for(let t=0;t<NT;t++)cells[t][col].classList.add('ph');phCol=col}
   if(p.hits)for(let t=0;t<NT;t++)if(p.hits>>t&1){const l=heads[t].querySelector('.led');l.classList.add('hit');setTimeout(()=>l.classList.remove('hit'),90)}
@@ -301,7 +317,7 @@ function selTrack(t){if(t!==st)ss=-1;st=t;cmd({c:'select',t,s:ss});renderAll()}
 function pol(r,a){const q=(a-90)*Math.PI/180;return[26+r*Math.cos(q),26+r*Math.sin(q)]}
 function arc(r,a0,a1){if(a1<a0)[a0,a1]=[a1,a0];if(a1-a0<.5)a1=a0+.5;const[x0,y0]=pol(r,a0),[x1,y1]=pol(r,a1);return`M${x0.toFixed(2)} ${y0.toFixed(2)}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`}
 const knobEls=[];
-function buildKnobs(){[['#k1',0],['#k2',8]].forEach(([sel,o])=>{$(sel).innerHTML=PR.slice(o,o+8).map((p,i)=>`<div class="knob" data-i="${o+i}" tabindex="0" role="slider"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="14"/><path class="tr" d="${arc(20,-135,135)}"/><path class="va"/><line class="pt" x1="26" y1="26"/></svg><b></b><span></span></div>`).join('')});
+function buildKnobs(){[['#k1',0],['#k2',8],['#k3',16]].forEach(([sel,o])=>{$(sel).innerHTML=PR.slice(o,o+8).map((p,i)=>`<div class="knob" data-i="${o+i}" tabindex="0" role="slider"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="14"/><path class="tr" d="${arc(20,-135,135)}"/><path class="va"/><line class="pt" x1="26" y1="26"/></svg><b></b><span></span></div>`).join('')});
   document.querySelectorAll('.knob').forEach(el=>{const i=+el.dataset.i;knobEls[i]=el;el.querySelector('span').textContent=PR[i].n;el.setAttribute('aria-label',PR[i].n);bindKnob(el,i)})}
 function lockOf(g,k){if(!g)return null;const l=g[4].find(x=>x[0]===k);return l?l[1]:null}
 function getVal(k){if(ss>=0){const l=lockOf(getTrig(st,ss),k);if(l!=null)return[l,true]}return[S.tracks[st].p[k],false]}
@@ -337,7 +353,10 @@ function renderStep(){const sb=$('#stepbar');sb.classList.toggle('act',ss>=0);
   $('#cond').onchange=e=>{ensure()[3]=+e.target.value;cmd({c:'cond',p:pi(),t:st,s:ss,v:+e.target.value});renderGrid()};
   $('#clrl').onclick=()=>{g[4]=[];cmd({c:'unlockAll',p:pi(),t:st,s:ss});renderAll()};
   $('#desel').onclick=()=>{ss=-1;cmd({c:'select',t:st,s:-1});renderAll()}}
-function renderTrack(){renderEuclid();const k=S.tracks[st];if(document.activeElement!==$('#tname'))$('#tname').value=k.name;
+function renderTrack(){renderEuclid();const k=S.tracks[st];
+  $('#choke').value=k.choke||0;$('#rrmode').value=k.rrMode||0;const rl=$('#rrlist');rl.textContent='';
+  if(k.rr&&k.rr.length){const a=document.createElement('span');a.textContent='1 · '+k.sample;a.style.paddingRight='8px';rl.appendChild(a);
+    k.rr.forEach((r,n)=>{const c=document.createElement('span');c.textContent=(n+2)+' · '+r.name;const x=document.createElement('button');x.textContent='×';x.title='Togli';x.onclick=()=>cmd({c:'rrRemove',t:st,v:r.i});c.appendChild(x);rl.appendChild(c)})}if(document.activeElement!==$('#tname'))$('#tname').value=k.name;
   $('#sname').textContent=k.sample+' · '+(k.frames/k.sr).toFixed(2)+' s';$('#mch').value=k.ch;if(document.activeElement!==$('#mnote'))$('#mnote').value=k.note}
 async function fetchWave(){const key=st+':'+S.tracks[st].frames+':'+S.tracks[st].sample;if(key===waveFor)return;waveFor=key;
   try{wave=await api('/api/wave?t='+st+'&n=800');drawWave()}catch(e){}}
@@ -377,6 +396,11 @@ $('#mch').innerHTML='<option value="0">off</option>'+Array.from({length:16},(_,i
 const sendMidi=()=>{const k=S.tracks[st];k.ch=+$('#mch').value;k.note=Math.max(0,Math.min(127,+$('#mnote').value||60));cmd({c:'midi',t:st,ch:k.ch,note:k.note})};
 $('#mch').onchange=sendMidi;$('#mnote').onchange=sendMidi;
 $('#padsel').onclick=()=>{S.padSel=S.padSel?0:1;cmd({c:'padsel',v:S.padSel});renderTop();status(S.padSel?'Il pad che suoni diventa la traccia selezionata: gli encoder la modificano':'I pad suonano soltanto: la traccia la scegli nel pannello o con CHAN + pad 2')};
+$('#choke').onchange=e=>{S.tracks[st].choke=+e.target.value;cmd({c:'choke',t:st,v:+e.target.value});renderGrid();
+  if(+e.target.value)status('Choke gruppo '+e.target.value+': un colpo di questa traccia zittisce le altre dello stesso gruppo (es. hat chiuso e hat aperto)')};
+$('#rrmode').onchange=e=>{S.tracks[st].rrMode=+e.target.value;cmd({c:'rrMode',t:st,v:+e.target.value});if(+e.target.value&&!(S.tracks[st].rr||[]).length)status('Aggiungi dei suoni alternativi con “+ suono…”')};
+$('#rradd').onclick=()=>openLib('rr');$('#rrclear').onclick=()=>cmd({c:'rrClear',t:st});
+$('#follow').onclick=()=>{follow=follow?0:1;$('#follow').classList.toggle('on',!!follow)};
 $('#bprev').onclick=()=>cmd({c:'hit',t:st});
 $('#bint').onclick=()=>cmd({c:'builtin',t:st});
 // generatore euclideo: stessi conti dell'hub, applicati subito qui per vedere il risultato
@@ -449,16 +473,17 @@ $('#bdover').onclick=()=>saveBank(true);
 $('#bdname').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('#bdok').click()}});
 
 /* ---------- libreria ---------- */
-let lib=[];
-async function openLib(){try{const r=await api('/api/library');lib=r.files;$('#lhint').textContent='Clic su un suono: va sulla traccia '+(st+1)+' ('+S.tracks[st].name+') e lo senti. Cartella: '+r.dir;renderLib();$('#ldlg').showModal();$('#lsearch').focus()}catch(e){status('Plugin non raggiungibile')}}
+let lib=[],libMode='load';
+async function openLib(mode){libMode=mode==='rr'?'rr':'load';try{const r=await api('/api/library');lib=r.files;
+  $('#lhint').textContent=(libMode==='rr'?'Clic su un suono: si aggiunge al round-robin della traccia '+(st+1)+' ('+S.tracks[st].name+'). Max 8. ':'Clic su un suono: va sulla traccia '+(st+1)+' ('+S.tracks[st].name+') e lo senti. ')+'Cartella: '+r.dir;renderLib();$('#ldlg').showModal();$('#lsearch').focus()}catch(e){status('Plugin non raggiungibile')}}
 function renderLib(){const q=$('#lsearch').value.trim().toLowerCase(),box=$('#llist');box.textContent='';let n=0,group=null;
   for(const p of lib){if(q&&!p.toLowerCase().includes(q))continue;if(++n>500)break;
     const i=p.lastIndexOf('/'),g=i>=0?p.slice(0,i):'(cartella principale)',nm=p.slice(i+1).replace(/\.wav$/i,'');
     if(g!==group){group=g;const h=document.createElement('h3');h.textContent=g;box.appendChild(h)}
     const b=document.createElement('button');b.textContent=nm;b.title=p;b.onclick=()=>{box.querySelectorAll('button.on').forEach(x=>x.classList.remove('on'));b.classList.add('on');
-      cmd({c:'libLoad',t:st,path:p});cmd({c:'hit',t:st});waveFor=''};box.appendChild(b)}
+      if(libMode==='rr'){cmd({c:'rrAdd',t:st,path:p});status('Aggiunto al round-robin di '+S.tracks[st].name)}else{cmd({c:'libLoad',t:st,path:p});cmd({c:'hit',t:st});waveFor=''}};box.appendChild(b)}
   if(!n){const e=document.createElement('p');e.style.padding='10px';e.textContent=lib.length?'Nessun suono con questo nome':'Nessun WAV ancora: carica dei campioni o importa una banca';box.appendChild(e)}}
-$('#blib').onclick=openLib;$('#lsearch').oninput=renderLib;$('#lclose').onclick=()=>$('#ldlg').close();
+$('#blib').onclick=()=>openLib('load');$('#lsearch').oninput=renderLib;$('#lclose').onclick=()=>$('#ldlg').close();
 
 /* ---------- progetto ---------- */
 const dlg=$('#dlg');

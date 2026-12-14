@@ -9,12 +9,14 @@ namespace passo {
 
 constexpr int NT = 16;     // tracks
 constexpr int MAXS = 64;   // steps per pattern
-constexpr int NP = 16;     // parameters per track (= the 16 knobs, = the 16 encoders of the BeatStep)
+constexpr int NP = 17;     // parameters per track: the 16 encoders of the BeatStep (CC 20..35) + saturation (CC 36)
+constexpr int NRR = 8;     // round-robin: alternative sounds per track
 constexpr int NPAT = 8;    // patterns
 
 enum Param {
   P_TUNE, P_START, P_LEN, P_SLICES, P_SLICE, P_REV, P_LEVEL, P_PAN,
-  P_CUT, P_RES, P_FTYPE, P_ATK, P_DEC, P_DLY, P_RVB, P_VEL
+  P_CUT, P_RES, P_FTYPE, P_ATK, P_DEC, P_DLY, P_RVB, P_VEL,
+  P_DRIVE
 };
 
 struct ParamInfo {
@@ -35,7 +37,7 @@ struct Trig {
   uint8_t prob = 100;
   uint8_t cond = 0;
   uint8_t pad = 0;
-  uint16_t lockMask = 0;   // bit k: lock[k] overrides the track's parameter k on this step
+  uint32_t lockMask = 0;   // bit k: lock[k] overrides the track's parameter k on this step
   int8_t lock[NP] = {};
   bool locked(int k) const { return (lockMask >> k) & 1; }
 };
@@ -51,6 +53,8 @@ struct Track {
   uint8_t mute = 0, solo = 0;
   uint8_t midiCh = 0;      // 0 = no MIDI out, 1..16
   uint8_t midiNote = 60;
+  uint8_t choke = 0;       // 0 = none, 1..4: a hit silences the other tracks of the same group
+  uint8_t rrMode = 0;      // round-robin: 0 off, 1 cycle, 2 random (the sounds are in the engine)
 };
 
 struct Model {

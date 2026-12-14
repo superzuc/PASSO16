@@ -13,6 +13,7 @@ const ParamInfo kParams[NP] = {
     {"ftype", "Filtro", 0, 2, 0},      {"atk", "Attacco", 0, 127, 0},
     {"dec", "Decay", 0, 127, 127},     {"dly", "Delay", 0, 127, 0},
     {"rvb", "Riverbero", 0, 127, 0},   {"vel", "Velocity", 0, 127, 100},
+    {"drive", "Saturazione", 0, 127, 0},
 };
 const int kSlices[6] = {1, 2, 4, 8, 16, 32};
 const char* const kCondNames[kNumConds] = {"Sempre", "1:2", "2:2", "1:3", "2:3", "3:3",
@@ -52,6 +53,8 @@ void defaultModel(Model& m) {
     k.mute = k.solo = 0;
     k.midiCh = 0;
     k.midiNote = 60;
+    k.choke = 0;
+    k.rrMode = 0;
   }
 }
 
@@ -62,7 +65,7 @@ void demoModel(Model& m) {
   set(3, P_LEVEL, 80);
   set(4, P_DEC, 60); set(4, P_LEVEL, 85);
   set(10, P_LEVEL, 75);
-  set(12, P_DEC, 70); set(12, P_CUT, 85); set(12, P_LEVEL, 115);
+  set(12, P_DEC, 70); set(12, P_CUT, 85); set(12, P_LEVEL, 105);
   set(13, P_DLY, 45); set(13, P_RVB, 30); set(13, P_DEC, 75); set(13, P_LEVEL, 90);
   set(15, P_LEVEL, 80); set(15, P_RVB, 40);
 
@@ -73,7 +76,7 @@ void demoModel(Model& m) {
     g.on = 1;
     return g;
   };
-  auto lock = [](Trig& g, int k, int v) { g.lock[k] = (int8_t)v; g.lockMask |= (uint16_t)(1u << k); };
+  auto lock = [](Trig& g, int k, int v) { g.lock[k] = (int8_t)v; g.lockMask |= (1u << k); };
   for (int s : {0, 4, 8, 12}) put(0, s);
   put(0, 10).prob = 40;
   put(1, 4); put(1, 12);

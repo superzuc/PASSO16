@@ -48,7 +48,23 @@ void Engine::prepare(double sr, int maxBlock) {
 
 void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
   const Sample* s = slot_[t];
+  // round-robin: the main sound and the alternatives take turns (or one at random)
+  if (m.trk[t].rrMode) {
+    const Sample* pick[NRR + 1];
+    int n = 0;
+    pick[n++] = s;
+    for (int i = 0; i < NRR; i++) if (rr_[t][i]) pick[n++] = rr_[t][i];
+    if (n > 1) s = pick[m.trk[t].rrMode == 2 ? (int)(rand01() * n) % n : rrPos_[t]++ % n];
+  }
   if (!s || s->frames() < 2) return;
+  // choke group: this hit silences the other tracks of the same group (4 ms fade)
+  if (int g = m.trk[t].choke)
+    for (int u = 0; u < NT; u++)
+      if (u != t && m.trk[u].choke == g && voice_[u][0].active) {
+        voice_[u][1] = voice_[u][0];
+        voice_[u][1].fadeStep = (float)(1.0 / (sr_ * 0.004));
+        voice_[u][0].active = false;
+      }
   Voice& cur = voice_[t][0];
   if (cur.active) {   // mono track: the old note fades out in 4 ms
     voice_[t][1] = cur;
@@ -98,7 +114,13 @@ void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, in
   const Sample& s = *v.s;
   const int fr = s.frames();
   const bool st = s.stereo();
-  const float level = eff(v, m, t, P_LEVEL) / 127.f * (eff(v, m, t, P_VEL) / 127.f) * v.vel;
+  // level: 100 = 0 dB, 127 = +6 dB, 0 = silence
+  const int lv = eff(v, m, t, P_LEVEL);
+  const float lvGain = lv <= 100 ? (lv / 100.f) * (lv / 100.f) : std::pow(10.f, 6.f / 20.f * (lv - 100) / 27.f);
+  const float level = lvGain * (eff(v, m, t, P_VEL) / 127.f) * v.vel;
+  // saturation: tanh drive, normalised so a full-scale peak stays at full scale
+  const int dv = eff(v, m, t, P_DRIVE);
+  const float drive = 1.f + 15.f * (dv / 127.f) * (dv / 127.f), driveNorm = 1.f / std::tanh(drive);
   const float pan = std::max(-1.f, std::min(1.f, eff(v, m, t, P_PAN) / 64.f));
   float gL, gR;
   if (st) { gL = pan <= 0 ? 1.f : 1.f - pan; gR = pan >= 0 ? 1.f : 1.f + pan; }
@@ -136,6 +158,10 @@ void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, in
     if (useFilter) {
       l = v.filt.run(0, l);
       r = st ? v.filt.run(1, r) : l;
+    }
+    if (dv > 0) {
+      l = std::tanh(l * drive) * driveNorm;
+      r = st ? std::tanh(r * drive) * driveNorm : l;
     }
     float ol = l * g * gL, orr = r * g * gR;
     L[i] += ol; R[i] += orr;
@@ -190,9 +216,13 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
         const Sample* old = slot_[c.t];
         slot_[c.t] = c.sample ? c.sample : builtinSample(c.t);
         sampleFrames[c.t] = slot_[c.t]->frames();
-        if (old && !old->builtin) retired_.push_back(const_cast<Sample*>(old));
+        retire(old);
         break;
       }
+      case Cmd::RR:
+        if (c.idx >= 0 && c.idx < NRR) { retire(rr_[c.t][c.idx]); rr_[c.t][c.idx] = c.sample; }
+        else delete c.sample;
+        break;
       case Cmd::REC_START:
         if (recL_) { Event e{Event::REC_DONE}; e.recL = recL_; e.recR = recR_; e.v = 0; events.push(e); }
         recL_ = c.recL; recR_ = c.recR; recCap_ = c.recCap; recPos_ = 0; recSrc_ = c.recSrc;
@@ -365,7 +395,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   delay_.process(dlyL_.data(), dlyR_.data(), busL_.data(), busR_.data(), n, dsamp, 0.42f, lpCoef);
   reverb_.process(rvbL_.data(), rvbR_.data(), busL_.data(), busR_.data(), n, 1.2f);
 
-  const float target = 0.5f * (float)std::pow(m.vol / 100.0, 1.5);   // headroom for 16 tracks
+  const float target = 0.4f * (float)std::pow(m.vol / 100.0, 1.5);   // headroom for 16 tracks (level 100 = 0 dB)
   const float step = (target - masterGain_) / n;
   for (int i = 0; i < n; i++) {
     masterGain_ += step;

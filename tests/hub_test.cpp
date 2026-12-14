@@ -149,6 +149,45 @@ int main() {
     CHECK(e.sampleFrames[2] == 1300);
     CHECK(h.command("{\"c\":\"libLoad\",\"t\":2,\"path\":\"../../etc/passwd.wav\"}").find("false") != std::string::npos);
   }
+  // choke group: closed hat (track 4) cuts the open hat (track 5); round-robin; saturation param
+  {
+    h.command("{\"c\":\"bank\",\"name\":\"Interna\"}");
+    for (int t = 0; t < NT; t++) { h.command("{\"c\":\"mute\",\"t\":" + std::to_string(t) + ",\"v\":0}"); h.command("{\"c\":\"solo\",\"t\":" + std::to_string(t) + ",\"v\":0}"); }
+    run(e, tr, 4);
+    auto tailEnergy = [&](bool choke) {
+      h.command(std::string("{\"c\":\"choke\",\"t\":3,\"v\":") + (choke ? "1" : "0") + "}");
+      h.command(std::string("{\"c\":\"choke\",\"t\":4,\"v\":") + (choke ? "1" : "0") + "}");
+      run(e, tr, 200);   // silence
+      std::vector<float> L(256), R(256); std::vector<MidiOut> mo; double en = 0;
+      h.command("{\"c\":\"hit\",\"t\":4}");
+      for (int b = 0; b < 140; b++) {   // 0.75 s
+        if (b == 20) h.command("{\"c\":\"hit\",\"t\":3}");
+        e.process(tr, nullptr, 0, nullptr, nullptr, L.data(), R.data(), 256, &mo);
+        if (b > 80) for (float x : L) en += x * x;   // after the closed hat has ended
+      }
+      return en;
+    };
+    double open = tailEnergy(false), cut = tailEnergy(true);
+    std::printf("open hat tail: %.5f without choke, %.7f with\n", open, cut);
+    CHECK(open > 0.01 && cut < open * 0.01);
+    CHECK(h.command("{\"c\":\"rrAdd\",\"t\":0,\"path\":\"banche/Prova Kit/01_Kick_2_G1.wav\"}").find("true") != std::string::npos);
+    CHECK(h.command("{\"c\":\"rrAdd\",\"t\":0,\"path\":\"banche/Prova Kit/02_Snare_1.wav\"}").find("true") != std::string::npos);
+    CHECK(h.command("{\"c\":\"rrAdd\",\"t\":0,\"path\":\"../x.wav\"}").find("false") != std::string::npos);
+    std::string st = h.stateJson();
+    CHECK(st.find("\"rrMode\":1,\"rr\":[{\"i\":0,\"name\":\"01_Kick_2_G1\"},{\"i\":1,\"name\":\"02_Snare_1\"}]") != std::string::npos);
+    for (int i = 0; i < 6; i++) { h.command("{\"c\":\"hit\",\"t\":0}"); run(e, tr, 3); }
+    std::string saved = h.saveState();
+    CHECK(saved.find("01_Kick_2_G1.wav") != std::string::npos);
+    h.command("{\"c\":\"rrClear\",\"t\":0}");
+    CHECK(h.stateJson().find("\"rr\":[{") == std::string::npos);
+    CHECK(h.loadState(saved)); run(e, tr, 1);
+    CHECK(h.stateJson().find("02_Snare_1\"}]") != std::string::npos);
+    CHECK(h.command("{\"c\":\"lock\",\"p\":0,\"t\":0,\"s\":0,\"k\":16,\"v\":90}").find("true") != std::string::npos);
+    run(e, tr, 1);
+    CHECK(e.models.front().pat[0].tr[0][0].locked(P_DRIVE) && e.models.front().pat[0].tr[0][0].lock[P_DRIVE] == 90);
+    run(e, tr, 1, {{0, 0xB0, 36, 127}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+    CHECK(e.models.front().trk[e.models.front().selT].p[P_DRIVE] == 127);   // CC 36 = saturation
+  }
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);
