@@ -112,6 +112,43 @@ int main() {
     CHECK(lit); }   // solo mode: the soloed pad is lit on channel 4
   run(e, tr, 1, {{0, 0xB0, 7, 100}});   // stopped: zone 6 right away
   CHECK(e.curPattern == 6);
+  // banks: import files of a kit, auto-map them, load the bank, save a new one, library
+  {
+    auto wavOf = [](int n, float v) { Sample q; q.sr = 44100; q.L.assign(n, v); auto w = writeWavFloat(q); return std::string(w.begin(), w.end()); };
+    const char* names[] = {"00_DEMO_Loop_122bpm", "01_Kick_1_A1", "01_Kick_2_G1", "02_Snare_1", "03_Clap_1", "04_HatClosed_1",
+                           "05_HatOpen_1", "06_Crash", "07_Tom_Low", "07_Tom_High", "08_NoiseRiser"};
+    int i = 0;
+    for (const char* n : names) CHECK(h.importBankFile("Prova Kit", std::string(n) + ".wav", wavOf(1000 + 100 * i++, 0.3f)).find("true") != std::string::npos);
+    CHECK(h.command("{\"c\":\"bank\",\"name\":\"Prova Kit\"}").find("true") != std::string::npos);
+    run(e, tr, 1);
+    CHECK(e.sampleFrames[0] == 1100);    // kick 1 on track 1
+    CHECK(e.sampleFrames[1] == 1300);    // snare on 2
+    CHECK(e.sampleFrames[3] == 1500);    // closed hat on 4
+    CHECK(e.sampleFrames[4] == 1600);    // open hat on 5
+    CHECK(e.sampleFrames[10] == 1700);   // crash on 11
+    CHECK(e.sampleFrames[5] == 1800);    // low tom on 6
+    CHECK(e.sampleFrames[15] == 2000);   // riser on 16
+    CHECK(std::string(e.models.front().trk[0].name) == "KICK 1 A1");
+    CHECK(h.banksJson().find("Prova Kit") != std::string::npos && h.stateJson().find("\"bank\":\"Prova Kit\"") != std::string::npos);
+    // save as a new bank, then the internal one, then back
+    h.command("{\"c\":\"param\",\"t\":0,\"k\":0,\"v\":5}");
+    CHECK(h.command("{\"c\":\"saveBank\",\"name\":\"Mia\"}").find("true") != std::string::npos);
+    CHECK(h.command("{\"c\":\"saveBank\",\"name\":\"Mia\"}").find("exists") != std::string::npos);
+    CHECK(h.command("{\"c\":\"bank\",\"name\":\"Interna\"}").find("true") != std::string::npos);
+    run(e, tr, 1);
+    CHECK(e.sampleFrames[0] == builtinSample(0)->frames() && e.models.front().trk[0].p[P_TUNE] == 0);
+    CHECK(h.command("{\"c\":\"bank\",\"name\":\"Mia\"}").find("true") != std::string::npos);
+    run(e, tr, 1);
+    CHECK(e.sampleFrames[0] == 1100 && e.models.front().trk[0].p[P_TUNE] == 5);
+    CHECK(e.sampleFrames[11] == builtinSample(11)->frames());   // the internal zap (no file in the kit) was saved too
+    // library: every WAV, loadable on a track; nothing outside the folder
+    std::string lib = h.libraryJson();
+    CHECK(lib.find("banche/Prova Kit/02_Snare_1.wav") != std::string::npos);
+    CHECK(h.command("{\"c\":\"libLoad\",\"t\":2,\"path\":\"banche/Prova Kit/02_Snare_1.wav\"}").find("true") != std::string::npos);
+    run(e, tr, 1);
+    CHECK(e.sampleFrames[2] == 1300);
+    CHECK(h.command("{\"c\":\"libLoad\",\"t\":2,\"path\":\"../../etc/passwd.wav\"}").find("false") != std::string::npos);
+  }
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);

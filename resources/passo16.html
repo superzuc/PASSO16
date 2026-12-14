@@ -101,7 +101,13 @@ kbd{font:12px "IBM Plex Mono",monospace;border:1px solid var(--line);border-radi
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;width:min(640px,92vw);padding:18px}
 dialog::backdrop{background:#0008}
 dialog textarea{width:100%;height:220px;background:var(--key);color:var(--ink);border:1px solid var(--line);border-radius:8px;font:12px "IBM Plex Mono",monospace;padding:8px}
-dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;color:var(--mute)}
+dialog h2{margin:0 0 6px;font-size:20px}
+dialog input[type=text]{width:100%}
+.llist{max-height:52vh;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px;background:var(--key)}
+.llist h3{margin:0;padding:8px 10px 4px;font-size:12px;font-weight:500;color:var(--mute);position:sticky;top:0;background:var(--key)}
+.llist button{display:block;width:100%;text-align:left;border:0;border-radius:0;background:none;height:34px}
+.llist button:hover{background:var(--key2)}.llist button.on{color:var(--acc);font-weight:700}
+#bdmsg{min-height:20px;color:var(--acc)}dialog p{margin:0 0 10px;font-size:14px;color:var(--mute)}
 @media(max-width:1000px){.panel{grid-template-columns:minmax(0,1fr)}.knobs{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.sq.q{animation:none;background:var(--acc);color:#fff}.led{transition:none}}
 </style>
@@ -122,6 +128,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
   <div class="grp"><span class="lbl">Pattern</span><div class="grp" id="pats"></div></div>
   <div class="grp"><span class="lbl">Lunghezza</span><select id="plen"><option>16</option><option>32</option><option>48</option><option>64</option></select></div>
   <div class="grp"><span class="lbl">Pagina</span><div class="grp" id="pages"></div></div>
+  <div class="grp"><span class="lbl">Banca</span><select id="bank" aria-label="Banca suoni"></select><button id="bsave">Salva come…</button><button id="bimport">Importa…</button></div>
   <div class="grp"><button id="pcopy">Copia</button><button id="ppaste" disabled>Incolla</button><button id="pclear">Svuota</button><button id="undo" title="Ctrl+Z">Annulla</button><button id="proj">Progetto</button></div>
 </section>
 
@@ -132,6 +139,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
     <div class="trk-head"><input id="tname" type="text" maxlength="14" aria-label="Nome traccia"><span id="sname"></span></div>
     <div class="fig" id="wavebox"><canvas id="wave"></canvas></div>
     <div class="btns">
+      <button id="blib">Libreria…</button>
       <button id="bload">Carica campione</button>
       <button id="bres" title="Registra l'uscita di PASSO-16 dentro la traccia selezionata">Ricampiona uscita</button>
       <button id="bmic" title="Registra l'ingresso side-chain del plugin (instradalo dalla DAW)">Registra ingresso</button>
@@ -179,6 +187,9 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
     <li>BeatStep: con <b>Il pad seleziona la traccia</b> acceso, il pad che suoni diventa la traccia selezionata e gli encoder la modificano subito</li>
     <li>BeatStep, <b>CHAN + pad</b> cambia cosa fanno i pad: pad 1 = suonano, pad 2 = selezionano la traccia (ripremi la stessa per tornare alla traccia intera), pad 3 = mute, pad 4 = solo. I pad si accendono: coi colpi, con la traccia selezionata, con le tracce mute o in solo</li>
     <li>Manopola grande del BeatStep: sceglie il pattern (8 zone), mentre suona cambia a fine giro</li>
+    <li>Banca: il menu cambia tutti i suoni insieme (con nomi e parametri del kit). Le banche sono cartelle in Documenti\PASSO-16\banche</li>
+    <li>Salva come…: salva i 16 suoni attuali, con i loro parametri, come banca nuova. Importa…: scegli dei file audio (anche tutti quelli di una cartella) e li assegno alle tracce in base al nome</li>
+    <li>Libreria…: tutti i suoni in Documenti\PASSO-16 (banche, campioni caricati, pack). Clic su un suono = va sulla traccia selezionata e lo senti</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
   </ul>
 </details>
@@ -190,7 +201,22 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{margin:0 0 10px;font-size:14px;
   <textarea id="ptxt" spellcheck="false"></textarea>
   <div class="btns"><button id="pcp">Copia</button><button id="pld">Carica dal testo</button><button id="pdemo">Ripristina demo</button><button id="pclose">Chiudi</button></div>
 </dialog>
+<dialog id="ldlg">
+  <h2>Libreria suoni</h2>
+  <p id="lhint"></p>
+  <input id="lsearch" type="text" placeholder="Cerca: kick, snare, hat…" aria-label="Cerca nella libreria">
+  <div id="llist" class="llist"></div>
+  <div class="btns"><button id="lclose">Chiudi</button></div>
+</dialog>
+<dialog id="bdlg">
+  <h2 id="bdtitle">Salva come banca</h2>
+  <p id="bdhint"></p>
+  <input id="bdname" type="text" maxlength="60" aria-label="Nome della banca">
+  <p id="bdmsg"></p>
+  <div class="btns"><button id="bdok">Salva</button><button id="bdover" hidden>Sovrascrivi</button><button id="bdcancel">Annulla</button></div>
+</dialog>
 <input type="file" id="file" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" hidden>
+<input type="file" id="bfiles" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" multiple hidden>
 
 <script>
 {
@@ -331,7 +357,7 @@ new ResizeObserver(()=>drawWave()).observe($('#wavebox'));
 function renderPats(){$('#pats').innerHTML=S.pats.map((p,i)=>`<button class="sq${i===pi()?' cur':''}${i===poll.q?' q':''}${p.trigs.length?' has':''}" data-i="${i}">P${i+1}</button>`).join('');
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
-function renderTop(){$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
+function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
 function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll)}
 
 $('#play').onclick=()=>{if(!S)return;S.iplay=S.iplay?0:1;cmd({c:'iplay',v:S.iplay});if(S.iplay&&poll.host)status('La DAW è già in play: PASSO-16 segue lei');renderLive(poll)};
@@ -373,10 +399,13 @@ function toWav(buf){const ch=Math.min(2,buf.numberOfChannels),n=buf.length,b=new
   w(0,'RIFF');v.setUint32(4,36+n*ch*4,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,3,true);v.setUint16(22,ch,true);
   v.setUint32(24,buf.sampleRate,true);v.setUint32(28,buf.sampleRate*ch*4,true);v.setUint16(32,ch*4,true);v.setUint16(34,32,true);w(36,'data');v.setUint32(40,n*ch*4,true);
   const d=[...Array(ch)].map((_,c)=>buf.getChannelData(c));let o=44;for(let i=0;i<n;i++)for(let c=0;c<ch;c++){v.setFloat32(o,d[c][i],true);o+=4}return b}
+// a WAV goes as it is (keeps its format); anything else is decoded by the browser and sent as WAV
+async function wavBody(file){const ab=await file.arrayBuffer();
+  if(/\.wav$/i.test(file.name)){const h=new Uint8Array(ab,0,12);if(String.fromCharCode(...h.slice(0,4))==='RIFF'&&String.fromCharCode(...h.slice(8,12))==='WAVE')return ab}
+  const ctx=new OfflineAudioContext(1,1,48000);const buf=await ctx.decodeAudioData(ab);if(buf.duration>600)throw new Error('troppo lungo');return toWav(buf)}
 async function loadFile(file,t){status('Carico “'+file.name+'”…');
-  try{const ab=await file.arrayBuffer();const ctx=new OfflineAudioContext(1,1,44100);const buf=await ctx.decodeAudioData(ab);
-    if(buf.duration>600)throw new Error('troppo lungo');
-    const r=await api('/api/sample?t='+t+'&name='+encodeURIComponent(file.name.replace(/\.[^.]+$/,'')),{method:'POST',body:toWav(buf)});
+  try{const body=await wavBody(file);
+    const r=await api('/api/sample?t='+t+'&name='+encodeURIComponent(file.name.replace(/\.[^.]+$/,'')),{method:'POST',body});
     status(r.ok?'Caricato “'+file.name+'” sulla traccia '+(t+1)+(r.saved?' (copiato in Documenti\\PASSO-16\\samples)':''):'Errore: '+r.err)}
   catch(e){status('Non riesco a leggere questo file audio')}}
 $('#bload').onclick=()=>$('#file').click();
@@ -385,6 +414,51 @@ const wb=$('#wavebox');
 ['dragover','dragenter'].forEach(ev=>wb.addEventListener(ev,e=>{e.preventDefault();wb.classList.add('drag')}));
 ['dragleave','drop'].forEach(ev=>wb.addEventListener(ev,()=>wb.classList.remove('drag')));
 wb.addEventListener('drop',e=>{e.preventDefault();if(e.dataTransfer.files[0])loadFile(e.dataTransfer.files[0],st)});
+
+/* ---------- banche ---------- */
+let banksDir='';
+async function loadBanks(){try{const b=await api('/api/banks');banksDir=b.dir;const sel=$('#bank');sel.innerHTML='';
+  for(const x of b.banks){const o=document.createElement('option');o.value=x.name;o.textContent=x.name==='Interna'?'Interna (suoni generati)':x.name+' · '+x.sounds;sel.appendChild(o)}
+  sel.value=b.current}catch(e){}}
+$('#bank').onchange=e=>{const n=e.target.value;cmd({c:'bank',name:n});waveFor='';status('Banca “'+n+'” caricata')};
+let bdMode='save',importFiles=[];
+function openBankDlg(mode,name){bdMode=mode;$('#bdtitle').textContent=mode==='save'?'Salva come banca':'Importa banca';
+  $('#bdhint').textContent=mode==='save'?'Salva i 16 suoni attuali, con nomi e parametri, in '+banksDir+'.':importFiles.length+' file: li copio in una banca nuova e li assegno alle tracce in base al nome (kick, snare, hat…). Oltre i 16 restano nella libreria.';
+  $('#bdok').textContent=mode==='save'?'Salva':'Importa';$('#bdover').hidden=true;$('#bdmsg').textContent='';$('#bdname').value=name;$('#bdlg').showModal();$('#bdname').select()}
+$('#bsave').onclick=()=>openBankDlg('save',S&&S.bank&&S.bank!=='Interna'?S.bank+' 2':'Mia banca');
+$('#bimport').onclick=()=>$('#bfiles').click();
+$('#bfiles').onchange=e=>{importFiles=[...e.target.files];e.target.value='';if(!importFiles.length)return;
+  const folder=(importFiles[0].webkitRelativePath||'').split('/')[0];openBankDlg('import',folder||'Nuova banca')};
+$('#bdcancel').onclick=()=>$('#bdlg').close();
+async function saveBank(over){const name=$('#bdname').value.trim();if(!name){$('#bdmsg').textContent='Scrivi un nome';return}
+  try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify({c:'saveBank',name,over:over?1:0})});
+    if(r.exists){$('#bdmsg').textContent='Esiste già una banca con questo nome.';$('#bdover').hidden=false;return}
+    if(!r.ok){$('#bdmsg').textContent=r.err;return}
+    $('#bdlg').close();status('Banca “'+name+'” salvata');loadBanks()}catch(e){$('#bdmsg').textContent='Plugin non raggiungibile'}}
+async function importBank(){const name=$('#bdname').value.trim();if(!name){$('#bdmsg').textContent='Scrivi un nome';return}
+  const ok=$('#bdok');ok.disabled=true;let done=0,bad=0;
+  for(const f of importFiles){$('#bdmsg').textContent='Copio '+(++done)+' di '+importFiles.length+'…';
+    try{const r=await api('/api/bankfile?bank='+encodeURIComponent(name)+'&file='+encodeURIComponent(f.name),{method:'POST',body:await wavBody(f)});if(!r.ok)bad++}catch(e){bad++}}
+  ok.disabled=false;
+  const r=await api('/api/cmd',{method:'POST',body:JSON.stringify({c:'indexBank',name})}).catch(()=>({ok:false,err:'plugin non raggiungibile'}));
+  if(!r.ok){$('#bdmsg').textContent=r.err;return}
+  $('#bdlg').close();cmd({c:'bank',name});waveFor='';await loadBanks();$('#bank').value=name;
+  status('Banca “'+name+'” importata e caricata'+(bad?' ('+bad+' file non letti)':''))}
+$('#bdok').onclick=()=>bdMode==='save'?saveBank(false):importBank();
+$('#bdover').onclick=()=>saveBank(true);
+$('#bdname').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('#bdok').click()}});
+
+/* ---------- libreria ---------- */
+let lib=[];
+async function openLib(){try{const r=await api('/api/library');lib=r.files;$('#lhint').textContent='Clic su un suono: va sulla traccia '+(st+1)+' ('+S.tracks[st].name+') e lo senti. Cartella: '+r.dir;renderLib();$('#ldlg').showModal();$('#lsearch').focus()}catch(e){status('Plugin non raggiungibile')}}
+function renderLib(){const q=$('#lsearch').value.trim().toLowerCase(),box=$('#llist');box.textContent='';let n=0,group=null;
+  for(const p of lib){if(q&&!p.toLowerCase().includes(q))continue;if(++n>500)break;
+    const i=p.lastIndexOf('/'),g=i>=0?p.slice(0,i):'(cartella principale)',nm=p.slice(i+1).replace(/\.wav$/i,'');
+    if(g!==group){group=g;const h=document.createElement('h3');h.textContent=g;box.appendChild(h)}
+    const b=document.createElement('button');b.textContent=nm;b.title=p;b.onclick=()=>{box.querySelectorAll('button.on').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+      cmd({c:'libLoad',t:st,path:p});cmd({c:'hit',t:st});waveFor=''};box.appendChild(b)}
+  if(!n){const e=document.createElement('p');e.style.padding='10px';e.textContent=lib.length?'Nessun suono con questo nome':'Nessun WAV ancora: carica dei campioni o importa una banca';box.appendChild(e)}}
+$('#blib').onclick=openLib;$('#lsearch').oninput=renderLib;$('#lclose').onclick=()=>$('#ldlg').close();
 
 /* ---------- progetto ---------- */
 const dlg=$('#dlg');
@@ -411,6 +485,7 @@ document.addEventListener('keydown',e=>{if(!S||e.target.closest('input,select,te
 new MutationObserver(drawWave).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawWave);
 
+loadBanks();
 loadState().then(()=>{if(S){st=S.selT;renderAll()}doPoll()});
 }
 </script>

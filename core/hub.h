@@ -39,7 +39,12 @@ class Hub {
   std::string loadSampleWav(int t, const std::string& name, const std::string& wav);
   std::string waveJson(int t, int points);
 
+  static std::string baseDir();      // Documenti/PASSO-16 (the library: everything in here)
   static std::string samplesDir();   // Documenti/PASSO-16/samples
+  static std::string banksDir();     // Documenti/PASSO-16/banche (one folder per bank)
+  std::string banksJson();
+  std::string libraryJson();
+  std::string importBankFile(const std::string& bank, const std::string& file, const std::string& wav);
   std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
 
  private:
@@ -47,6 +52,11 @@ class Hub {
   void pushUndo(const std::string& key, int t, int s);
   void pump();
   void updateLeds();               // pump thread
+  // banks (mu_ held)
+  std::string loadBank(const std::string& name);
+  std::string saveBank(const std::string& name, bool overwrite);
+  std::string indexBank(const std::string& name);
+  std::string loadLibraryFile(int t, const std::string& rel);
   void setSample(int t, Sample* s, const std::string& name, const std::string& path);   // mu_ held
   void writeModel(std::string& o, bool forHost);
   bool readModel(const J& j, Model& m, std::string* names, std::string* paths);
@@ -60,6 +70,7 @@ class Hub {
   double undoAt_ = 0;
   std::unique_ptr<Pattern> clip_;
   std::string name_[NT], path_[NT];
+  std::string bank_ = "Interna";   // last bank loaded or saved (shown in the page)
   const Sample* view_[NT];           // what each track plays (for the waveform); freed only by the engine's FREE
   uint32_t version_ = 1;
   double sr_ = 48000;

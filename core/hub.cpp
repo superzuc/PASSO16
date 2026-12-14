@@ -1,6 +1,8 @@
 #include "hub.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -52,7 +54,7 @@ std::string safeName(const std::string& n) {
 }
 }  // namespace
 
-std::string Hub::samplesDir() {
+std::string Hub::baseDir() {
   std::string base;
 #ifdef _WIN32
   PWSTR w = nullptr;
@@ -69,7 +71,21 @@ std::string Hub::samplesDir() {
     if (!h) h = std::getenv("HOME");
     base = std::string(h ? h : ".") + "/Documents";
   }
-  std::string dir = base + "/PASSO-16/samples";
+  std::string dir = base + "/PASSO-16";
+  std::error_code ec;
+  fs::create_directories(fs::u8path(dir), ec);
+  return dir;
+}
+
+std::string Hub::samplesDir() {
+  std::string dir = baseDir() + "/samples";
+  std::error_code ec;
+  fs::create_directories(fs::u8path(dir), ec);
+  return dir;
+}
+
+std::string Hub::banksDir() {
+  std::string dir = baseDir() + "/banche";
   std::error_code ec;
   fs::create_directories(fs::u8path(dir), ec);
   return dir;
@@ -111,6 +127,12 @@ bool Hub::start(int firstPort) {
     int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
     int n = q.has_param("n") ? std::atoi(q.get_param_value("n").c_str()) : 600;
     json(r, waveJson(t, n));
+  });
+  s.Get("/api/banks", [this, json](const httplib::Request&, httplib::Response& r) { json(r, banksJson()); });
+  s.Get("/api/library", [this, json](const httplib::Request&, httplib::Response& r) { json(r, libraryJson()); });
+  s.Post("/api/bankfile", [this, json](const httplib::Request& q, httplib::Response& r) {
+    json(r, importBankFile(q.has_param("bank") ? q.get_param_value("bank") : "",
+                           q.has_param("file") ? q.get_param_value("file") : "", q.body));
   });
   s.set_payload_max_length(200u * 1024 * 1024);
   for (int p = firstPort; p < firstPort + 10; p++) {
@@ -297,6 +319,7 @@ void Hub::writeModel(std::string& o, bool forHost) {
   num("recLive", M_.recLive);
   num("iplay", M_.internalPlay);
   num("padSel", M_.padSelect);
+  o += "\"bank\":" + jsonStr(bank_) + ",";
   o += "\"tracks\":[";
   for (int t = 0; t < NT; t++) {
     const Track& k = M_.trk[t];
@@ -622,6 +645,15 @@ std::string Hub::command(const std::string& body) {
     }
     return ok();
   }
+  if (c == "bank") { std::string r = loadBank(j["name"].str()); if (!r.empty()) return bad(r.c_str()); return ok(); }
+  if (c == "saveBank") {
+    std::string r = saveBank(j["name"].str(), j["over"].i(0) != 0);
+    if (r == "exists") return "{\"ok\":false,\"exists\":true,\"err\":\"esiste già una banca con questo nome\"}";
+    if (!r.empty()) return bad(r.c_str());
+    return ok();
+  }
+  if (c == "indexBank") { std::string r = indexBank(j["name"].str()); if (!r.empty()) return bad(r.c_str()); return ok(); }
+  if (c == "libLoad" && validT(t)) { std::string r = loadLibraryFile(t, j["path"].str()); if (!r.empty()) return bad(r.c_str()); return ok(); }
   if (c == "builtin" && validT(t)) { setSample(t, nullptr, "", ""); return ok(); }
   if (c == "recStart") {
     if (eng_.recording) return bad("sta già registrando");
@@ -648,6 +680,250 @@ std::string Hub::command(const std::string& body) {
     return ok();
   }
   return bad("comando sconosciuto");
+}
+
+// ------------------------------------------------------------------ banks and library
+//
+// A bank is a folder in Documenti/PASSO-16/banche with WAVs and banca.json:
+//   {"name":"...","slots":[{"t":0,"file":"01_Kick.wav","name":"KICK","p":[16 values]}, ...]}
+// "p" is optional (a bank saved from PASSO-16 has it: the kit's settings come back with it).
+// A folder without banca.json gets one from its file names (indexBank).
+
+namespace {
+std::string stemOf(const std::string& file) {
+  fs::path p = fs::u8path(file);
+  return p.stem().u8string();
+}
+bool isWav(const fs::path& p) {
+  std::string e = p.extension().u8string();
+  for (auto& c : e) c = (char)std::tolower((unsigned char)c);
+  return e == ".wav";
+}
+std::string lowerAlnum(const std::string& s) {
+  std::string o;
+  for (unsigned char c : s) if (std::isalnum(c)) o += (char)std::tolower(c);
+  return o;
+}
+// a short track name from a file name: "01_Kick_1_A1" -> "KICK 1 A1"
+std::string trackNameFromFile(const std::string& file) {
+  std::string s = stemOf(file), o;
+  size_t i = 0;
+  while (i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == '_' || s[i] == '-' || s[i] == ' ')) i++;
+  for (; i < s.size() && o.size() < 14; i++) {
+    unsigned char c = s[i];
+    if (c == '_' || c == '-') c = ' ';
+    if (c == ' ' && (o.empty() || o.back() == ' ')) continue;
+    o += (char)(c < 0x80 ? std::toupper(c) : c);
+  }
+  while (!o.empty() && o.back() == ' ') o.pop_back();
+  return o.empty() ? std::string("SUONO") : o;
+}
+bool insideDir(const fs::path& base, const fs::path& p) {
+  std::error_code ec;
+  fs::path b = fs::weakly_canonical(base, ec), q = fs::weakly_canonical(p, ec);
+  auto bi = b.begin(), qi = q.begin();
+  for (; bi != b.end(); ++bi, ++qi) if (qi == q.end() || *bi != *qi) return false;
+  return true;
+}
+Sample* readWavFile(const std::string& path, std::string* err) {
+  std::string d = readFile(path);
+  if (d.empty()) { if (err) *err = "file non trovato"; return nullptr; }
+  return parseWav((const uint8_t*)d.data(), d.size(), err);
+}
+}  // namespace
+
+std::string Hub::banksJson() {
+  std::vector<std::pair<std::string, int>> list;
+  std::error_code ec;
+  for (auto& e : fs::directory_iterator(fs::u8path(banksDir()), ec)) {
+    if (!e.is_directory()) continue;
+    int n = 0;
+    for (auto& f : fs::directory_iterator(e.path(), ec)) if (isWav(f.path())) n++;
+    list.push_back({e.path().filename().u8string(), n});
+  }
+  std::sort(list.begin(), list.end());
+  std::string cur;
+  { std::lock_guard<std::mutex> lk(mu_); cur = bank_; }
+  std::string o = "{\"current\":" + jsonStr(cur) + ",\"dir\":" + jsonStr(banksDir()) +
+                  ",\"banks\":[{\"name\":\"Interna\",\"sounds\":16}";
+  for (auto& b : list) o += ",{\"name\":" + jsonStr(b.first) + ",\"sounds\":" + std::to_string(b.second) + "}";
+  return o + "]}";
+}
+
+std::string Hub::libraryJson() {
+  fs::path base = fs::u8path(baseDir());
+  std::vector<std::string> files;
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+       it != end && files.size() < 3000; it.increment(ec)) {
+    if (ec) break;
+    if (it->is_regular_file(ec) && isWav(it->path()))
+      files.push_back(it->path().lexically_relative(base).generic_u8string());
+  }
+  std::sort(files.begin(), files.end());
+  std::string o = "{\"dir\":" + jsonStr(baseDir()) + ",\"files\":[";
+  for (size_t i = 0; i < files.size(); i++) o += (i ? "," : "") + jsonStr(files[i]);
+  return o + "]}";
+}
+
+std::string Hub::loadLibraryFile(int t, const std::string& rel) {
+  fs::path base = fs::u8path(baseDir()), full = base / fs::u8path(rel);
+  if (rel.empty() || !insideDir(base, full) || !isWav(full)) return "percorso non valido";
+  std::string err;
+  Sample* s = readWavFile(full.u8string(), &err);
+  if (!s) return err;
+  pushUndo("lib", t, 0);
+  setSample(t, s, stemOf(rel), full.u8string());
+  return "";
+}
+
+std::string Hub::indexBank(const std::string& name) {
+  fs::path dir = fs::u8path(banksDir()) / fs::u8path(safeName(name));
+  std::error_code ec;
+  std::vector<std::string> files;
+  for (auto& f : fs::directory_iterator(dir, ec)) if (isWav(f.path())) files.push_back(f.path().filename().u8string());
+  if (files.empty()) return "nessun WAV nella banca";
+  std::sort(files.begin(), files.end());
+  // each track's sound, by name: the first file that fits goes there, the rest fill the free tracks
+  static const char* keys[NT][6] = {
+      {"kick", "bassdrum", "bd", "cassa", "", ""},   {"snare", "rullante", "sd", "", "", ""},
+      {"clap", "handclap", "", "", "", ""},          {"hatclosed", "closedhat", "closed", "chh", "hihat", "hat"},
+      {"hatopen", "openhat", "open", "ohh", "", ""}, {"tomlow", "lowtom", "tomlo", "floortom", "", ""},
+      {"tomhigh", "hightom", "tomhi", "tommid", "midtom", "tom"},
+      {"rim", "stick", "", "", "", ""},              {"cowbell", "bell", "campana", "", "", ""},
+      {"shaker", "shake", "tamb", "maracas", "", ""}, {"crash", "cymbal", "ride", "piatto", "", ""},
+      {"zap", "laser", "fx", "", "", ""},            {"bass", "sub", "808", "basso", "", ""},
+      {"stab", "chord", "pad", "synth", "", ""},     {"blip", "perc", "conga", "bongo", "wood", ""},
+      {"riser", "sweep", "noise", "impact", "uplift", ""}};
+  static const int order[NT] = {4, 3, 0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};   // open hat before closed
+  std::string slot[NT];
+  std::vector<std::string> rest;
+  for (auto& f : files) {
+    std::string n = lowerAlnum(stemOf(f));
+    bool loopish = n.find("loop") != std::string::npos || n.find("demo") != std::string::npos;
+    int got = -1;
+    for (int oi = 0; oi < NT && got < 0 && !loopish; oi++) {
+      int t = order[oi];
+      if (!slot[t].empty()) continue;
+      for (const char* k : keys[t]) if (*k && n.find(k) != std::string::npos) { got = t; break; }
+    }
+    if (got >= 0) slot[got] = f;
+    else rest.push_back(f);
+  }
+  std::stable_partition(rest.begin(), rest.end(), [](const std::string& f) {   // loops last
+    std::string n = lowerAlnum(stemOf(f));
+    return n.find("loop") == std::string::npos && n.find("demo") == std::string::npos;
+  });
+  size_t ri = 0;
+  for (int t = 0; t < NT && ri < rest.size(); t++) if (slot[t].empty()) slot[t] = rest[ri++];
+  std::string o = "{\"name\":" + jsonStr(dir.filename().u8string()) + ",\"slots\":[";
+  bool first = true;
+  for (int t = 0; t < NT; t++) {
+    if (slot[t].empty()) continue;
+    o += std::string(first ? "" : ",") + "{\"t\":" + std::to_string(t) + ",\"file\":" + jsonStr(slot[t]) +
+         ",\"name\":" + jsonStr(trackNameFromFile(slot[t])) + "}";
+    first = false;
+  }
+  o += "]}";
+  if (!writeFile((dir / "banca.json").u8string(), o.data(), o.size())) return "non riesco a scrivere banca.json";
+  return "";
+}
+
+std::string Hub::loadBank(const std::string& name) {
+  pushUndo("bank", 0, 0);
+  if (name == "Interna") {
+    for (int t = 0; t < NT; t++) {
+      setSample(t, nullptr, "", "");
+      std::memset(M_.trk[t].name, 0, sizeof M_.trk[t].name);
+      std::strncpy(M_.trk[t].name, defaultTrackName(t), sizeof M_.trk[t].name - 1);
+      for (int k = 0; k < NP; k++) M_.trk[t].p[k] = (int16_t)kParams[k].def;
+    }
+    bank_ = name;
+    return "";
+  }
+  fs::path dir = fs::u8path(banksDir()) / fs::u8path(safeName(name));
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec)) return "banca non trovata";
+  if (!fs::exists(dir / "banca.json", ec)) {
+    std::string r = indexBank(name);
+    if (!r.empty()) return r;
+  }
+  J j;
+  if (!parseJson(readFile((dir / "banca.json").u8string()), j) || j["slots"].t != J::ARR) return "banca.json non valido";
+  int loaded = 0;
+  for (size_t i = 0; i < j["slots"].size(); i++) {
+    const J& sl = j["slots"][i];
+    int t = sl["t"].i(-1);
+    std::string file = sl["file"].str();
+    if (!validT(t) || file.empty()) continue;
+    fs::path full = dir / fs::u8path(file);
+    if (!insideDir(dir, full)) continue;
+    Sample* s = readWavFile(full.u8string(), nullptr);
+    if (!s) continue;
+    setSample(t, s, stemOf(file), full.u8string());
+    Track& tk = M_.trk[t];
+    std::string nm = sl["name"].str(trackNameFromFile(file));
+    std::memset(tk.name, 0, sizeof tk.name);
+    std::strncpy(tk.name, nm.c_str(), sizeof tk.name - 1);
+    for (int k = 0; k < NP; k++)   // the kit's settings, or the defaults (no leftovers from the old kit)
+      tk.p[k] = (int16_t)clampParam(k, k < (int)sl["p"].size() ? sl["p"][(size_t)k].i(kParams[k].def) : kParams[k].def);
+    loaded++;
+  }
+  if (!loaded) return "nessun suono caricato dalla banca";
+  bank_ = dir.filename().u8string();
+  return "";
+}
+
+std::string Hub::saveBank(const std::string& name, bool overwrite) {
+  std::string nm = safeName(name);
+  if (nm == "Interna") return "il nome Interna è riservato";
+  fs::path dir = fs::u8path(banksDir()) / fs::u8path(nm);
+  std::error_code ec;
+  if (fs::exists(dir, ec) && !overwrite) return "exists";
+  fs::create_directories(dir, ec);
+  std::string o = "{\"name\":" + jsonStr(nm) + ",\"slots\":[";
+  for (int t = 0; t < NT; t++) {
+    const Track& tk = M_.trk[t];
+    std::string tname(tk.name, strnlen(tk.name, sizeof tk.name));
+    char pre[8];
+    std::snprintf(pre, sizeof pre, "%02d_", t + 1);
+    std::string file = pre + safeName(tname.empty() ? std::string("suono") : tname) + ".wav";
+    std::string dest = (dir / fs::u8path(file)).u8string();
+    // the original file if there is one (keeps its format), else the sound as it is in memory
+    std::string orig = path_[t].empty() ? std::string() : readFile(path_[t]);
+    bool okw = false;
+    if (!orig.empty()) {
+      std::unique_ptr<Sample> check(parseWav((const uint8_t*)orig.data(), orig.size()));
+      if (check) okw = writeFile(dest, orig.data(), orig.size());
+    }
+    if (!okw) {
+      auto wav = writeWavFloat(*view_[t]);
+      if (!writeFile(dest, wav.data(), wav.size())) return "non riesco a scrivere i file della banca";
+    }
+    o += std::string(t ? "," : "") + "{\"t\":" + std::to_string(t) + ",\"file\":" + jsonStr(file) +
+         ",\"name\":" + jsonStr(tname) + ",\"p\":[";
+    for (int k = 0; k < NP; k++) o += (k ? "," : "") + std::to_string(tk.p[k]);
+    o += "]}";
+  }
+  o += "]}";
+  if (!writeFile((dir / "banca.json").u8string(), o.data(), o.size())) return "non riesco a scrivere banca.json";
+  bank_ = nm;
+  version_++;
+  return "";
+}
+
+std::string Hub::importBankFile(const std::string& bank, const std::string& file, const std::string& wav) {
+  std::string err;
+  std::unique_ptr<Sample> s(parseWav((const uint8_t*)wav.data(), wav.size(), &err));
+  if (!s) return "{\"ok\":false,\"err\":" + jsonStr(err) + "}";
+  std::string b = safeName(bank);
+  if (b == "Interna") return "{\"ok\":false,\"err\":\"il nome Interna è riservato\"}";
+  fs::path dir = fs::u8path(banksDir()) / fs::u8path(b);
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  std::string dest = (dir / fs::u8path(safeName(stemOf(file)) + ".wav")).u8string();
+  if (!writeFile(dest, wav.data(), wav.size())) return "{\"ok\":false,\"err\":\"non riesco a scrivere il file\"}";
+  return "{\"ok\":true}";
 }
 
 }  // namespace passo

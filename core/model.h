@@ -66,6 +66,7 @@ struct Model {
 };
 
 void defaultModel(Model& m);
+const char* defaultTrackName(int t);
 void demoModel(Model& m);
 int clampParam(int k, int v);
 inline bool anySolo(const Model& m) {

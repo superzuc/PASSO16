@@ -34,6 +34,8 @@ static const char* kNames[NT] = {"KICK",   "SNARE", "CLAP", "HH CHIUSO", "HH APE
                                  "TOM ALTO", "RIM", "CAMPANA", "SHAKER", "PIATTO", "ZAP",
                                  "BASSO", "STAB", "BLIP", "RISER"};
 
+const char* defaultTrackName(int t) { return kNames[t & (NT - 1)]; }
+
 // in place: a temporary Model (180 KB) would not fit on a 1 MB Windows thread stack
 void defaultModel(Model& m) {
   for (auto& P : m.pat) {

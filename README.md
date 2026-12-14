@@ -79,6 +79,30 @@ una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscit
 (REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
 riga Output del BeatStep). L'ingresso invece resta acceso. Lo stato si legge nel pannello.
 
+## Banche e libreria
+
+Tutto sta in `Documenti\PASSO-16`:
+
+| Cartella | Cosa c'è |
+| --- | --- |
+| `banche\<nome>` | una banca: i WAV + `banca.json` (quale suono su quale traccia, nomi, parametri) |
+| `samples` | i campioni caricati e ricampionati dal pannello |
+| qualsiasi altra | finisce nella libreria (per esempio `libreria\PASSO-16 Pack 1`) |
+
+Nel pannello:
+
+- **Banca** (menu): cambia i 16 suoni insieme, con i nomi e i parametri del kit. *Interna* = i
+  suoni generati.
+- **Salva come…**: salva i 16 suoni attuali, con nomi e parametri, come banca nuova.
+- **Importa…**: scegli dei file audio (anche tutti quelli di una cartella): diventano una banca e
+  vanno sulle tracce giuste in base al nome (kick, snare, clap, hat chiuso/aperto, tom, rim,
+  campana, shaker, piatto, fx, basso, accordi, perc, riser). Oltre 16 restano in libreria.
+- **Libreria…**: tutti i WAV di `Documenti\PASSO-16`, con ricerca. Clic su un suono = va sulla
+  traccia selezionata e lo senti.
+
+Una cartella copiata a mano in `banche` senza `banca.json` funziona lo stesso: il file lo crea
+PASSO-16 la prima volta che la carichi.
+
 ## Build
 
 ```
