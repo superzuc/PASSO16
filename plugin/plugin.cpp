@@ -149,8 +149,16 @@ class Proc : public AudioEffect {
         }
         int cc = id == PID_KNOB ? 7 : (id >= PID_CC0 && id < PID_CC0 + NP) ? 20 + (int)(id - PID_CC0) : -1;
         if (cc < 0) continue;
-        if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue)
-          midiIn_.push_back({off, 0xB0, (uint8_t)cc, (uint8_t)std::lround(v * 127)});
+        if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
+          // Hosts send every parameter's value when a project opens or the plug-in starts (0 for
+          // these hidden ones). That is not the BeatStep moving: it used to write 0 on all the
+          // knobs of the selected track (the kick: level 0, length 0 = silent). So the first
+          // value only sets the reference, and only real changes go on as CCs.
+          int k = cc == 7 ? NP : cc - 20, iv = (int)std::lround(std::max(0.0, std::min(1.0, v)) * 127);
+          if (lastCc_[k] < 0 || iv == lastCc_[k]) { lastCc_[k] = iv; continue; }
+          lastCc_[k] = iv;
+          midiIn_.push_back({off, 0xB0, (uint8_t)cc, (uint8_t)iv});
+        }
       }
     }
     if (data.inputEvents) {
@@ -226,6 +234,7 @@ class Proc : public AudioEffect {
   std::vector<MidiIn> midiIn_;
   std::vector<MidiOut> midiOut_;
   std::vector<float> scratch_;
+  int lastCc_[NP + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // encoders + big knob: last value (-1 = none yet)
   double sr_ = 48000;
   int maxBlock_ = 1024;
 };

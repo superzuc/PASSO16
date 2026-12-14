@@ -41,5 +41,5 @@ int main(int argc, char** argv) {
   auto w = writeWavFloat(out);
   FILE* f = std::fopen(argc > 1 ? argv[1] : "render.wav", "wb"); std::fwrite(w.data(), 1, w.size(), f); std::fclose(f);
   std::printf("first sound at sample %d, rms %.4f, peak %.3f, blocks with hits %ld, beats with attack %d/16\n", firstKick, rms, peak, hitsCount, beatsOk);
-  return (firstKick >= 0 && firstKick < 8 && peak > 0.05 && peak < 1.0 && beatsOk >= (soloKick ? 16 : 12)) ? 0 : 1;
+  return (firstKick >= 0 && firstKick < 8 && peak > 0.05 && peak < 4.0 && beatsOk >= (soloKick ? 16 : 12)) ? 0 : 1;
 }

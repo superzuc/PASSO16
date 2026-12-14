@@ -125,7 +125,7 @@ dialog input[type=text]{width:100%}
   <label class="fld">Swing <input id="swing" type="range" min="50" max="75"><output id="swo"></output></label>
   <button id="fill" class="tog" title="Attiva i trig con condizione Fill">Fill</button>
   <button id="rec" class="tog" title="Suona i pad mentre gira: i colpi vengono scritti negli step">Rec live</button>
-  <label class="fld">Volume <input id="vol" type="range" min="0" max="100"></label>
+  <label class="fld">Volume <input id="vol" type="range" min="0" max="100"><output id="volo"></output></label>
 </header>
 
 <section class="row2">
@@ -203,6 +203,7 @@ dialog input[type=text]{width:100%}
     <li>Libreria…: tutti i suoni in Documenti\PASSO-16 (banche, campioni caricati, pack). Clic su un suono = va sulla traccia selezionata e lo senti</li>
     <li>Choke: le tracce dello stesso gruppo si zittiscono a vicenda (hat chiuso taglia l'aperto)</li>
     <li>Round-robin: “+ suono…” aggiunge fino a 8 suoni alternativi alla traccia; ciclo = a turno, casuale = a caso. Ottimo per hat e snare meno “macchina”</li>
+    <li>Volume generale: 80 = 0 dB, 100 = +6 dB, senza limitatore (controlla i meter della DAW). Velocity: 100 = colpo pieno, 127 = un po' più forte</li>
     <li>Livello: 100 = volume originale, 127 = +6 dB. Saturazione: scalda e spinge il suono. Tutti e due con p-lock</li>
     <li>Lunghezza 32/48/64: gli step oltre il 16 sono nelle pagine 2–4 (o frecce ← →). “Segui” fa scorrere la pagina con lo step che suona</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
@@ -249,19 +250,23 @@ function status(m){$('#status').textContent=m||''}
 /* ---------- API ---------- */
 async function api(path,opt){const r=await fetch(path,opt);if(!r.ok)throw new Error(r.status);return r.json()}
 const sendQ=[];let sending=false;
-function cmd(o){sendQ.push(o);if(!sending)flush()}
+// every local change bumps editSeq: a state fetched before it is stale and must not overwrite the page
+let editSeq=0,lastEdit=0;
+function cmd(o){editSeq++;lastEdit=Date.now();sendQ.push(o);if(!sending)flush()}
+const busy=()=>sendQ.length||sending||Object.keys(throttle).length||Date.now()-lastEdit<300;
 async function flush(){sending=true;while(sendQ.length){const o=sendQ.shift();
   try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify(o)});if(!r.ok&&r.err)status(r.err)}catch(e){setOnline(false)}}sending=false}
 let throttle={};
 function cmdThrottled(key,o){const t=throttle[key];if(t){t.o=o;return}throttle[key]={o};cmd(o);setTimeout(()=>{const x=throttle[key];delete throttle[key];if(x.o!==o)cmd(x.o)},35)}
-async function loadState(){try{S=await api('/api/state');PR=S.params;CONDS=S.conds;setOnline(true);
-  if(!sendQ.length&&!sending){st=S.selT;ss=S.selS}renderAll()}catch(e){setOnline(false)}}
+async function loadState(){const seq=editSeq;try{const s=await api('/api/state');setOnline(true);
+  if(S&&(seq!==editSeq||busy())){lastV=-1;return}   // you changed something meanwhile: fetch again later
+  S=s;PR=S.params;CONDS=S.conds;st=S.selT;ss=S.selS;renderAll()}catch(e){setOnline(false)}}
 function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?'plugin collegato · porta '+(S?S.port:''):'plugin non raggiungibile';
   if(!v)status('Apri REAPER o Ableton con PASSO-16 su una traccia: questa pagina si ricollega da sola')}
 let lastV=0,fetchingState=false;
 async function doPoll(){
   try{const p=await api('/api/poll');setOnline(true);const patChanged=p.pat!==poll.pat;poll=p;
-    if((p.v!==lastV||!S)&&!fetchingState&&!dragging){fetchingState=true;lastV=p.v;await loadState();fetchingState=false;waveFor=''}
+    if((p.v!==lastV||!S)&&!fetchingState&&!dragging&&(!S||!busy())){fetchingState=true;lastV=p.v;await loadState();fetchingState=false;waveFor=''}
     else if(patChanged&&S){ss=-1;renderAll()}
     renderLive(p)}catch(e){setOnline(false)}
   setTimeout(doPoll,online?40:1000)}
@@ -376,12 +381,13 @@ new ResizeObserver(()=>drawWave()).observe($('#wavebox'));
 function renderPats(){$('#pats').innerHTML=S.pats.map((p,i)=>`<button class="sq${i===pi()?' cur':''}${i===poll.q?' q':''}${p.trigs.length?' has':''}" data-i="${i}">P${i+1}</button>`).join('');
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
-function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
+function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#volo').textContent=volDb(S.vol);$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
 function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll)}
 
 $('#play').onclick=()=>{if(!S)return;S.iplay=S.iplay?0:1;cmd({c:'iplay',v:S.iplay});if(S.iplay&&poll.host)status('La DAW è già in play: PASSO-16 segue lei');renderLive(poll)};
 $('#swing').oninput=e=>{S.swing=+e.target.value;$('#swo').textContent=S.swing+'%';cmdThrottled('sw',{c:'swing',v:S.swing})};
-$('#vol').oninput=e=>{S.vol=+e.target.value;cmdThrottled('vol',{c:'vol',v:S.vol})};
+const volDb=v=>v<=0?'−∞':v<=80?(40*Math.log10(v/80)).toFixed(1)+' dB':'+'+(6*(v-80)/20).toFixed(1)+' dB';
+$('#vol').oninput=e=>{S.vol=+e.target.value;$('#volo').textContent=volDb(S.vol);cmdThrottled('vol',{c:'vol',v:S.vol})};
 $('#fill').onclick=()=>{S.fill=S.fill?0:1;cmd({c:'fill',v:S.fill});renderTop()};
 $('#rec').onclick=()=>{S.recLive=S.recLive?0:1;cmd({c:'rec',v:S.recLive});renderTop();if(S.recLive)status('Rec live: con la DAW in play, i pad scrivono i trig sullo step più vicino')};
 $('#pats').onclick=e=>{const b=e.target.closest('button');if(!b)return;cmd({c:'pattern',v:+b.dataset.i});if(!poll.roll){poll.pat=+b.dataset.i;ss=-1;pg=0;renderAll()}};

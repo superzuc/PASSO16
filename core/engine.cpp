@@ -11,12 +11,6 @@ namespace {
 constexpr double PI = 3.141592653589793;
 inline int64_t floorDiv(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 inline int mod(int64_t a, int b) { int64_t r = a % b; return (int)(r < 0 ? r + b : r); }
-inline float softClip(float x) {
-  float a = std::fabs(x);
-  if (a <= 0.8f) return x;
-  float y = 0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f);
-  return x < 0 ? -y : y;
-}
 inline double cutHz(int v) { return 30.0 * std::pow(600.0, v / 127.0); }
 }  // namespace
 
@@ -117,7 +111,7 @@ void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, in
   // level: 100 = 0 dB, 127 = +6 dB, 0 = silence
   const int lv = eff(v, m, t, P_LEVEL);
   const float lvGain = lv <= 100 ? (lv / 100.f) * (lv / 100.f) : std::pow(10.f, 6.f / 20.f * (lv - 100) / 27.f);
-  const float level = lvGain * (eff(v, m, t, P_VEL) / 127.f) * v.vel;
+  const float level = lvGain * (eff(v, m, t, P_VEL) / 100.f) * v.vel;   // velocity 100 = as it is
   // saturation: tanh drive, normalised so a full-scale peak stays at full scale
   const int dv = eff(v, m, t, P_DRIVE);
   const float drive = 1.f + 15.f * (dv / 127.f) * (dv / 127.f), driveNorm = 1.f / std::tanh(drive);
@@ -395,12 +389,14 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   delay_.process(dlyL_.data(), dlyR_.data(), busL_.data(), busR_.data(), n, dsamp, 0.42f, lpCoef);
   reverb_.process(rvbL_.data(), rvbR_.data(), busL_.data(), busR_.data(), n, 1.2f);
 
-  const float target = 0.4f * (float)std::pow(m.vol / 100.0, 1.5);   // headroom for 16 tracks (level 100 = 0 dB)
+  // master volume: 80 = 0 dB, 100 = +6 dB. No limiter, no hidden headroom: the level is yours
+  // (the DAW works in floating point; watch its meters)
+  const float target = m.vol <= 80 ? (m.vol / 80.f) * (m.vol / 80.f) : std::pow(10.f, 6.f / 20.f * (m.vol - 80) / 20.f);
   const float step = (target - masterGain_) / n;
   for (int i = 0; i < n; i++) {
     masterGain_ += step;
-    outL[i] = softClip(busL_[i] * masterGain_);
-    outR[i] = softClip(busR_[i] * masterGain_);
+    outL[i] = busL_[i] * masterGain_;
+    outR[i] = busR_[i] * masterGain_;
   }
 
   // resample: the output (or the side-chain input) into the record buffer
