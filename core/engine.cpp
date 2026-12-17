@@ -35,15 +35,18 @@ void Engine::prepare(double sr, int maxBlock) {
   delay_.prepare(sr_);
   reverb_.prepare(sr_);
   retired_.reserve(128);
+  preL_.assign((size_t)(sr_ * 0.05) + 2, 0.f);
+  preR_.assign(preL_.size(), 0.f);
   hitsBlock_.reserve(1024);
   for (auto& vv : voice_) for (auto& v : vv) v.active = false;
   wasRolling_ = false;
 }
 
-void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
+void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m, int a, int b) {
   const Sample* s = slot_[t];
+  const bool region = a >= 0;
   // round-robin: the main sound and the alternatives take turns (or one at random)
-  if (m.trk[t].rrMode) {
+  if (m.trk[t].rrMode && !region) {
     const Sample* pick[NRR + 1];
     int n = 0;
     pick[n++] = s;
@@ -52,7 +55,7 @@ void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
   }
   if (!s || s->frames() < 2) return;
   // choke group: this hit silences the other tracks of the same group (4 ms fade)
-  if (int g = m.trk[t].choke)
+  if (int g = region ? 0 : m.trk[t].choke)
     for (int u = 0; u < NT; u++)
       if (u != t && m.trk[u].choke == g && voice_[u][0].active) {
         voice_[u][1] = voice_[u][0];
@@ -98,6 +101,18 @@ void Engine::startVoice(int t, const Trig* trig, float vel, const Model& m) {
   v.fadeStep = 0;
   v.vel = vel;
   v.filt.reset();
+  if (region) {   // sampler preview: frames a..b as they are
+    double fr = s->frames();
+    v.start = std::min((double)a, fr - 2);
+    v.end = std::min(fr, std::max(v.start + 2, (double)b));
+    v.rev = false;
+    v.pos = v.start;
+    v.inc = s->sr / sr_;
+    v.atkN = std::max(1, (int)(0.001 * sr_));
+    v.hold = true;
+    v.life = -1;
+    v.raw = true;
+  }
   cur = v;
   hits.fetch_or(1u << t, std::memory_order_relaxed);
   ledHits.fetch_or(1u << t, std::memory_order_relaxed);
@@ -111,25 +126,27 @@ void Engine::renderVoice(Voice& v, int t, const Model& m, float* L, float* R, in
   // level: 100 = 0 dB, 127 = +6 dB, 0 = silence
   const int lv = eff(v, m, t, P_LEVEL);
   const float lvGain = lv <= 100 ? (lv / 100.f) * (lv / 100.f) : std::pow(10.f, 6.f / 20.f * (lv - 100) / 27.f);
-  const float level = lvGain * (eff(v, m, t, P_VEL) / 100.f) * v.vel;   // velocity 100 = as it is
+  const bool raw = v.raw;
+  const float level = raw ? v.vel : lvGain * (eff(v, m, t, P_VEL) / 100.f) * v.vel;   // velocity 100 = as it is
   // saturation: tanh drive, normalised so a full-scale peak stays at full scale
-  const int dv = eff(v, m, t, P_DRIVE);
+  const int dv = raw ? 0 : eff(v, m, t, P_DRIVE);
   const float drive = 1.f + 15.f * (dv / 127.f) * (dv / 127.f), driveNorm = 1.f / std::tanh(drive);
   const float pan = std::max(-1.f, std::min(1.f, eff(v, m, t, P_PAN) / 64.f));
   float gL, gR;
-  if (st) { gL = pan <= 0 ? 1.f : 1.f - pan; gR = pan >= 0 ? 1.f : 1.f + pan; }
+  if (raw) gL = gR = 1.f;
+  else if (st) { gL = pan <= 0 ? 1.f : 1.f - pan; gR = pan >= 0 ? 1.f : 1.f + pan; }
   else {
     double a = (pan + 1) * PI / 4;
     gL = (float)std::min(1.0, std::cos(a) * 1.41421356);
     gR = (float)std::min(1.0, std::sin(a) * 1.41421356);
   }
   const int cut = eff(v, m, t, P_CUT), res = eff(v, m, t, P_RES), ft = eff(v, m, t, P_FTYPE);
-  const bool useFilter = !(ft == 0 && cut >= 127 && res == 0);
+  const bool useFilter = !raw && !(ft == 0 && cut >= 127 && res == 0);
   if (useFilter && (cut != v.lastCut || res != v.lastRes || ft != v.lastType)) {
     v.filt.set(cutHz(cut), 0.5 + res / 127.0 * 18.0, sr_, ft);
     v.lastCut = cut; v.lastRes = res; v.lastType = ft;
   }
-  const float dly = eff(v, m, t, P_DLY) / 127.f, rvb = eff(v, m, t, P_RVB) / 127.f;
+  const float dly = raw ? 0.f : eff(v, m, t, P_DLY) / 127.f, rvb = raw ? 0.f : eff(v, m, t, P_RVB) / 127.f;
   const double edgeN = sr_ * 0.002, ainc = std::fabs(v.inc);
   for (int i = from; i < to; i++) {
     double p = v.pos;
@@ -205,7 +222,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   Cmd c;
   while (cmds.pop(c)) {
     switch (c.type) {
-      case Cmd::HIT: hitsBlock_.push_back({0, c.t, Trig(), c.vel, false}); break;
+      case Cmd::HIT: hitsBlock_.push_back({0, c.t, Trig(), c.vel, false, c.a, c.b}); break;
       case Cmd::SAMPLE: {
         const Sample* old = slot_[c.t];
         slot_[c.t] = c.sample ? c.sample : builtinSample(c.t);
@@ -220,6 +237,14 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
       case Cmd::REC_START:
         if (recL_) { Event e{Event::REC_DONE}; e.recL = recL_; e.recR = recR_; e.v = 0; events.push(e); }
         recL_ = c.recL; recR_ = c.recR; recCap_ = c.recCap; recPos_ = 0; recSrc_ = c.recSrc;
+        recThr_ = c.thr;
+        recArmed_ = c.thr > 0;
+        preN_ = std::max(0, std::min(c.pre, (int)preL_.size() - 1));
+        preW_ = 0;
+        std::fill(preL_.begin(), preL_.end(), 0.f);
+        std::fill(preR_.begin(), preR_.end(), 0.f);
+        recFrames = 0;
+        recArmed = recArmed_;
         recording = true;
         break;
       case Cmd::REC_STOP:
@@ -229,6 +254,8 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
           events.push(e);
           recL_ = recR_ = nullptr;
         }
+        recArmed_ = false;
+        recArmed = false;
         recording = false;
         break;
     }
@@ -380,7 +407,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   };
   for (const Hit& h : hitsBlock_) {
     renderAll(h.offset);
-    startVoice(h.t, h.hasTrig ? &h.trig : nullptr, h.vel, m);
+    startVoice(h.t, h.hasTrig ? &h.trig : nullptr, h.vel, m, h.a, h.b);
   }
   renderAll(n);
 
@@ -399,14 +426,52 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     outR[i] = busR_[i] * masterGain_;
   }
 
+  // meters: the highest level since the hub took it
+  {
+    float pi = 0, po = 0;
+    if (inL) for (int i = 0; i < n; i++) pi = std::max(pi, std::fabs(inL[i]));
+    if (inR) for (int i = 0; i < n; i++) pi = std::max(pi, std::fabs(inR[i]));
+    for (int i = 0; i < n; i++) po = std::max(po, std::max(std::fabs(outL[i]), std::fabs(outR[i])));
+    if (pi > inPeak.load(std::memory_order_relaxed)) inPeak.store(pi, std::memory_order_relaxed);
+    if (po > outPeak.load(std::memory_order_relaxed)) outPeak.store(po, std::memory_order_relaxed);
+  }
+
   // resample: the output (or the side-chain input) into the record buffer
   if (recL_) {
     const float* sl = recSrc_ == 1 ? inL : outL;
     const float* sr = recSrc_ == 1 ? (inR ? inR : inL) : outR;
-    int k = std::min(n, recCap_ - recPos_);
-    if (sl) for (int i = 0; i < k; i++) { recL_[recPos_ + i] = sl[i]; recR_[recPos_ + i] = sr[i]; }
-    else for (int i = 0; i < k; i++) recL_[recPos_ + i] = recR_[recPos_ + i] = 0;
-    recPos_ += k;
+    int i0 = 0;
+    if (recArmed_) {   // waiting for the sound: keep the last few ms for the pre-roll
+      const int P = (int)preL_.size();
+      int at = -1;
+      for (int i = 0; i < n; i++) {
+        float a = sl ? sl[i] : 0.f, b = sl ? sr[i] : 0.f;
+        if (std::fabs(a) >= recThr_ || std::fabs(b) >= recThr_) { at = i; break; }
+        preL_[preW_] = a; preR_[preW_] = b;
+        if (++preW_ >= P) preW_ = 0;
+      }
+      if (at >= 0) {
+        int k = std::min(preN_, recCap_);
+        for (int j = 0; j < k; j++) {
+          int idx = ((preW_ - k + j) % P + P) % P;
+          recL_[j] = preL_[idx];
+          recR_[j] = preR_[idx];
+        }
+        recPos_ = k;
+        recArmed_ = false;
+        recArmed = false;
+        i0 = at;
+      } else {
+        i0 = n;
+      }
+    }
+    if (!recArmed_) {
+      int k = std::min(n - i0, recCap_ - recPos_);
+      if (sl) for (int i = 0; i < k; i++) { recL_[recPos_ + i] = sl[i0 + i]; recR_[recPos_ + i] = sr[i0 + i]; }
+      else for (int i = 0; i < k; i++) recL_[recPos_ + i] = recR_[recPos_ + i] = 0;
+      recPos_ += k;
+    }
+    recFrames.store(recPos_, std::memory_order_relaxed);
     if (recPos_ >= recCap_) {
       Event e{Event::REC_DONE};
       e.recL = recL_; e.recR = recR_; e.v = recPos_; e.t = (int)sr_;

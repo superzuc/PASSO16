@@ -37,7 +37,8 @@ class Hub {
   std::string pollJson();
   std::string command(const std::string& body);   // returns {"ok":...}
   std::string loadSampleWav(int t, const std::string& name, const std::string& wav);
-  std::string waveJson(int t, int points);
+  std::string waveJson(int t, int points, int a = -1, int b = -1);   // a..b: only that part (zoom)
+  std::string transientsJson(int t, int sens);   // sampler: where the hits start, for the chop
 
   static std::string baseDir();      // Documenti/PASSO-16 (the library: everything in here)
   static std::string samplesDir();   // Documenti/PASSO-16/samples
@@ -60,6 +61,11 @@ class Hub {
   void setSample(int t, Sample* s, const std::string& name, const std::string& path);   // mu_ held
   void setRR(int t, int idx, Sample* s, const std::string& name, const std::string& path);   // mu_ held
   void clearRR(int t);   // mu_ held
+  // sampler (mu_ held): a new sound for track t that can be undone, saved as a WAV in samples
+  void replaceSample(int t, Sample* s, const std::string& name, const std::string& file);
+  std::string editTrack(int t, const std::string& op, int a, int b, double db);
+  std::string undoSample(int t);
+  std::string chop(int t, const J& pts, int end, int dest, int choke);
   void writeModel(std::string& o, bool forHost);
   bool readModel(const J& j, Model& m, std::string* names, std::string* paths);
   Trig& trig(int p, int t, int s) { return M_.pat[p].tr[t][s]; }
@@ -78,6 +84,11 @@ class Hub {
   uint32_t version_ = 1;
   double sr_ = 48000;
   int recCount_ = 0;
+  int recT_ = 0;                     // track the recording goes to
+  bool recThr_ = false;              // recording started at a threshold (keep its pre-roll)
+  uint32_t sid_[NT] = {};            // bumps when a track's sound changes (the page refetches the wave)
+  std::vector<std::pair<std::string, std::string>> sampUndo_[NT];   // sampler undo: name, path ("" = built-in)
+  int fileSeq_ = 0;
 
   PadLeds leds_;
   uint32_t ledState_ = 0;            // pads lit right now

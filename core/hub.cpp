@@ -1,9 +1,11 @@
 #include "hub.h"
+#include "sampler.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -134,7 +136,14 @@ bool Hub::start(int firstPort) {
   s.Get("/api/wave", [this, json](const httplib::Request& q, httplib::Response& r) {
     int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
     int n = q.has_param("n") ? std::atoi(q.get_param_value("n").c_str()) : 600;
-    json(r, waveJson(t, n));
+    int a = q.has_param("a") ? std::atoi(q.get_param_value("a").c_str()) : -1;
+    int b = q.has_param("b") ? std::atoi(q.get_param_value("b").c_str()) : -1;
+    json(r, waveJson(t, n, a, b));
+  });
+  s.Get("/api/transients", [this, json](const httplib::Request& q, httplib::Response& r) {
+    int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
+    int sens = q.has_param("sens") ? std::atoi(q.get_param_value("sens").c_str()) : 50;
+    json(r, transientsJson(t, sens));
   });
   s.Get("/api/banks", [this, json](const httplib::Request&, httplib::Response& r) { json(r, banksJson()); });
   s.Get("/api/library", [this, json](const httplib::Request&, httplib::Response& r) { json(r, libraryJson()); });
@@ -191,6 +200,7 @@ void Hub::setSample(int t, Sample* s, const std::string& name, const std::string
   view_[t] = s ? s : builtinSample(t);
   name_[t] = s ? name : "Interno";
   path_[t] = s ? path : "";
+  sid_[t]++;
   version_++;
 }
 
@@ -249,13 +259,10 @@ void Hub::pump() {
             s->sr = e.t > 0 ? e.t : sr_;
             s->L.assign(e.recL, e.recL + frames);
             s->R.assign(e.recR, e.recR + frames);
-            trimLeadingSilence(*s);
-            int t = M_.selT;
+            if (!recThr_) trimLeadingSilence(*s);
+            int t = validT(recT_) ? recT_ : M_.selT;
             std::string name = "Campionato " + std::to_string(++recCount_);
-            std::string path = samplesDir() + "/" + name + " " + std::to_string((long long)std::time(nullptr)) + ".wav";
-            auto wav = writeWavFloat(*s);
-            if (!writeFile(path, wav.data(), wav.size())) path.clear();
-            setSample(t, s, name, path);
+            replaceSample(t, s, name, name);
           }
           delete[] e.recL;
           delete[] e.recR;
@@ -348,7 +355,8 @@ void Hub::writeModel(std::string& o, bool forHost) {
     o += "],\"sample\":" + jsonStr(name_[t]);
     if (forHost) o += ",\"path\":" + jsonStr(path_[t]);
     else {
-      std::snprintf(b, sizeof b, ",\"frames\":%d,\"sr\":%g", view_[t]->frames(), view_[t]->sr);
+      std::snprintf(b, sizeof b, ",\"frames\":%d,\"sr\":%g,\"sid\":%u,\"sundo\":%d", view_[t]->frames(), view_[t]->sr,
+                    sid_[t], (int)sampUndo_[t].size());
       o += b;
     }
     o += '}';
@@ -493,7 +501,8 @@ bool Hub::loadState(const std::string& json) {
 
 std::string Hub::stateJson() {
   std::lock_guard<std::mutex> lk(mu_);
-  std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port_) + ",";
+  std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port_) +
+                  ",\"build\":\"" __DATE__ " " __TIME__ "\",";   // which build is running (shown in the page)
   writeModel(o, false);
   o += ",\"params\":[";
   for (int k = 0; k < NP; k++) {
@@ -513,24 +522,33 @@ std::string Hub::pollJson() {
   std::string led;
   { std::lock_guard<std::mutex> lk(mu_); v = version_; led = ledStatus_; }
   char b[256];
+  std::snprintf(b, sizeof b, "\"recArm\":%d,\"recSec\":%.2f,\"inPk\":%.4f,\"outPk\":%.4f,", (int)eng_.recArmed.load(),
+                eng_.recFrames.load() / (sr_ > 0 ? sr_ : 48000), eng_.inPeak.exchange(0), eng_.outPeak.exchange(0));
+  std::string o = b;
   std::snprintf(b, sizeof b,
                 "{\"v\":%u,\"roll\":%d,\"host\":%d,\"step\":%d,\"pat\":%d,\"q\":%d,\"hits\":%u,\"tempo\":%.2f,\"rec\":%d,\"mode\":%d,\"live\":%d,", v,
                 (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
                 eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load(),
                 eng_.padMode.load(), (int)eng_.processing());
-  return std::string(b) + "\"led\":" + jsonStr(led) + "}";
+  return std::string(b) + o + "\"led\":" + jsonStr(led) + "}";
 }
 
-std::string Hub::waveJson(int t, int points) {
+std::string Hub::waveJson(int t, int points, int ra, int rb) {
   if (!validT(t)) return "{\"ok\":false}";
   points = std::max(50, std::min(4000, points));
   std::lock_guard<std::mutex> lk(mu_);
   const Sample* s = view_[t];
   int n = s->frames();
-  std::string o = "{\"ok\":true,\"frames\":" + std::to_string(n) + ",\"sr\":" + std::to_string((int)s->sr) + ",\"peaks\":[";
+  if (ra < 0 || rb <= ra) { ra = 0; rb = n; }
+  ra = std::max(0, std::min(n, ra));
+  rb = std::max(ra + 1, std::min(n, rb));
+  const int64_t span = rb - ra;
+  std::string o = "{\"ok\":true,\"frames\":" + std::to_string(n) + ",\"sr\":" + std::to_string((int)s->sr) +
+                  ",\"a\":" + std::to_string(ra) + ",\"b\":" + std::to_string(rb) + ",\"sid\":" + std::to_string(sid_[t]) + ",\"peaks\":[";
   char b[32];
   for (int x = 0; x < points; x++) {
-    int a = (int)((int64_t)x * n / points), e = (int)((int64_t)(x + 1) * n / points);
+    int a = ra + (int)((int64_t)x * span / points), e = ra + (int)((int64_t)(x + 1) * span / points);
+    if (e <= a) e = a + 1;
     float mn = 0, mx = 0;
     int stepI = std::max(1, (e - a) / 64);
     for (int i = a; i < e && i < n; i += stepI) {
@@ -651,6 +669,8 @@ std::string Hub::command(const std::string& body) {
   if (c == "hit" && validT(t)) {
     Cmd cm{Cmd::HIT};
     cm.t = t;
+    cm.a = j["a"].i(-1);
+    cm.b = j["b"].i(-1);
     cm.vel = (float)std::max(0.0, std::min(1.0, j["vel"].d(1)));
     eng_.cmds.push(cm);
     pub = false;
@@ -721,14 +741,39 @@ std::string Hub::command(const std::string& body) {
   if (c == "builtin" && validT(t)) { setSample(t, nullptr, "", ""); return ok(); }
   if (c == "recStart") {
     if (eng_.recording) return bad("sta già registrando");
-    int cap = (int)(sr_ * 30);
+    // sec: longest take (1..120 s, default 30). thr: start when the source goes over thr dBFS
+    // (absent or <= -90 = start now). t: the track it goes to (default the selected one)
+    const double sec = std::max(1.0, std::min(120.0, j["sec"].d(30)));
+    const double thr = j["thr"].d(-100);
+    int cap = (int)(sr_ * sec);
     Cmd cm{Cmd::REC_START};
     cm.recL = new float[cap];
     cm.recR = new float[cap];
     cm.recCap = cap;
     cm.recSrc = v == 1 ? 1 : 0;
+    cm.thr = thr > -90 ? (float)std::pow(10.0, std::min(0.0, thr) / 20.0) : 0.f;
+    cm.pre = (int)(sr_ * 0.01);
+    recT_ = validT(t) ? t : M_.selT;
+    recThr_ = cm.thr > 0;
     if (!eng_.cmds.push(cm)) { delete[] cm.recL; delete[] cm.recR; return bad("coda piena"); }
     pub = false;
+    return ok();
+  }
+  if (c == "edit" && validT(t)) {
+    std::string r = editTrack(t, j["op"].str(), j["a"].i(-1), j["b"].i(-1), j["db"].d(0));
+    if (!r.empty()) return bad(r.c_str());
+    pub = false;
+    return ok();
+  }
+  if (c == "sampUndo" && validT(t)) {
+    std::string r = undoSample(t);
+    if (!r.empty()) return bad(r.c_str());
+    pub = false;
+    return ok();
+  }
+  if (c == "chop" && validT(t)) {
+    std::string r = chop(t, j["pts"], j["end"].i(-1), j["dest"].i(0), j["choke"].i(0));
+    if (!r.empty()) return bad(r.c_str());
     return ok();
   }
   if (c == "recStop") { eng_.cmds.push(Cmd{Cmd::REC_STOP}); pub = false; return ok(); }
@@ -744,6 +789,115 @@ std::string Hub::command(const std::string& body) {
     return ok();
   }
   return bad("comando sconosciuto");
+}
+
+// ------------------------------------------------------------------ sampler (MPC style)
+
+std::string Hub::transientsJson(int t, int sens) {
+  if (!validT(t)) return "{\"ok\":false}";
+  std::lock_guard<std::mutex> lk(mu_);
+  auto pts = detectTransients(*view_[t], sens);
+  std::string o = "{\"ok\":true,\"frames\":" + std::to_string(view_[t]->frames()) + ",\"sid\":" + std::to_string(sid_[t]) + ",\"pts\":[";
+  for (size_t i = 0; i < pts.size(); i++) o += (i ? "," : "") + std::to_string(pts[i]);
+  return o + "]}";
+}
+
+// the sound becomes track t's, saved as samples/<file> <time>.wav; the previous one can come back
+void Hub::replaceSample(int t, Sample* s, const std::string& name, const std::string& file) {
+  if (path_[t].size() || view_[t] == builtinSample(t)) {
+    sampUndo_[t].push_back({path_[t].empty() ? std::string() : name_[t], path_[t]});
+    if (sampUndo_[t].size() > 30) sampUndo_[t].erase(sampUndo_[t].begin());
+  }
+  // file "a/b": b.wav in the subfolder a (the chop), else "<file> <time>-<n>.wav"
+  size_t sl = file.rfind('/');
+  std::string path = sl == std::string::npos
+                         ? samplesDir() + "/" + safeName(file) + " " + std::to_string((long long)std::time(nullptr)) + "-" +
+                               std::to_string(++fileSeq_) + ".wav"
+                         : samplesDir() + "/" + safeName(file.substr(0, sl)) + "/" + safeName(file.substr(sl + 1)) + ".wav";
+  if (sl != std::string::npos) {
+    std::error_code ec;
+    fs::create_directories(fs::u8path(samplesDir() + "/" + safeName(file.substr(0, sl))), ec);
+  }
+  auto wav = writeWavFloat(*s);
+  if (!writeFile(path, wav.data(), wav.size())) path.clear();
+  setSample(t, s, name, path);
+}
+
+std::string Hub::editTrack(int t, const std::string& op, int a, int b, double db) {
+  const Sample& src = *view_[t];
+  if (src.frames() < 2) return "la traccia non ha un suono";
+  Sample* s = copyRegion(src, 0, src.frames());
+  std::string err = editSample(*s, op, a, b, db);
+  if (!err.empty()) { delete s; return err; }
+  std::string name = name_[t] == "Interno" ? std::string(M_.trk[t].name) : name_[t];
+  replaceSample(t, s, name, name);
+  return {};
+}
+
+std::string Hub::undoSample(int t) {
+  if (sampUndo_[t].empty()) return "niente da annullare sul suono";
+  auto prev = sampUndo_[t].back();
+  sampUndo_[t].pop_back();
+  if (prev.second.empty()) { setSample(t, nullptr, "", ""); return {}; }
+  std::string err, d = readFile(prev.second);
+  Sample* s = d.empty() ? nullptr : parseWav((const uint8_t*)d.data(), d.size(), &err);
+  if (!s) return d.empty() ? "il file di prima non c'è più" : err;
+  setSample(t, s, prev.first, prev.second);
+  return {};
+}
+
+// slices pts[i]..pts[i+1] (the last one to end) of track t's sound go to tracks dest, dest+1, ...
+// each as a WAV of its own in samples/<name> chop <time>/, with the sound settings reset so the
+// whole slice plays. choke 1..4 puts them all in that choke group (one slice at a time).
+std::string Hub::chop(int t, const J& pj, int end, int dest, int choke) {
+  const Sample& src = *view_[t];
+  const int n = src.frames();
+  if (!validT(dest)) return "traccia di destinazione non valida";
+  std::vector<int> pts;
+  for (size_t i = 0; i < pj.size(); i++) {
+    int p = pj[i].i(-1);
+    if (p >= 0 && p < n) pts.push_back(p);
+  }
+  std::sort(pts.begin(), pts.end());
+  pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+  if (pts.empty()) return "nessuna fetta";
+  if (end <= pts.back() || end > n) end = n;
+  const int count = std::min((int)pts.size(), NT - dest);
+  std::vector<Sample*> parts;
+  for (int i = 0; i < count; i++) {
+    int a = pts[i], b = i + 1 < (int)pts.size() ? pts[i + 1] : end;
+    if (b - a < 32) continue;
+    parts.push_back(copyRegion(src, a, b));
+  }
+  if (parts.empty()) return "fette troppo corte";
+  pushUndo("chop", t, dest);
+  std::string base = name_[t] == "Interno" ? std::string(M_.trk[t].name) : name_[t];
+  std::string label;   // track names: the first letters of the sound + number
+  for (unsigned char ch : base) {
+    if (label.size() >= 10) break;
+    if (std::isalnum(ch)) label += (char)std::toupper(ch);
+    else if (ch == ' ' && !label.empty() && label.back() != ' ') label += ' ';
+  }
+  while (!label.empty() && label.back() == ' ') label.pop_back();
+  if (label.empty()) label = "CHOP";
+  std::string sub = safeName(base).substr(0, 40) + " chop " + std::to_string((long long)std::time(nullptr));
+  for (size_t i = 0; i < parts.size(); i++) {
+    int tt = dest + (int)i;
+    char num[8];
+    std::snprintf(num, sizeof num, "%02d", (int)i + 1);
+    clearRR(tt);
+    replaceSample(tt, parts[i], base + " " + num, sub + "/" + num);
+    std::string nm = label + " " + num;
+    std::snprintf(M_.trk[tt].name, sizeof M_.trk[tt].name, "%s", nm.c_str());
+    M_.trk[tt].p[P_START] = 0;
+    M_.trk[tt].p[P_LEN] = 127;
+    M_.trk[tt].p[P_SLICES] = 0;
+    M_.trk[tt].p[P_SLICE] = 0;
+    M_.trk[tt].p[P_REV] = 0;
+    M_.trk[tt].rrMode = 0;
+    if (choke >= 0) M_.trk[tt].choke = (uint8_t)std::max(0, std::min(4, choke));
+  }
+  return {};
 }
 
 // ------------------------------------------------------------------ banks and library

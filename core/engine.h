@@ -43,6 +43,9 @@ struct Cmd {
   float* recR = nullptr;
   int recCap = 0;
   int recSrc = 0;                // 0 = the plug-in's output, 1 = its input (side-chain)
+  float thr = 0;                 // REC_START: wait until the source goes over this level (0 = start now)
+  int pre = 0;                   // REC_START with thr: frames kept from before the sound (pre-roll)
+  int a = -1, b = -1;            // HIT: play only frames a..b of the track's sound, dry (sampler preview)
 };
 
 // audio -> hub
@@ -69,6 +72,9 @@ class Engine {
   // read by the page (poll)
   std::atomic<int> curPattern{0}, queuedPattern{-1}, playStep{-1};
   std::atomic<bool> rolling{false}, hostPlaying{false}, recording{false};
+  std::atomic<bool> recArmed{false};  // recording asked with a threshold, still waiting for the sound
+  std::atomic<int> recFrames{0};      // frames recorded so far
+  std::atomic<float> inPeak{0}, outPeak{0};   // highest level since the hub last took it (meters)
   std::atomic<uint32_t> hits{0};      // for the page (it takes them)
   std::atomic<uint32_t> ledHits{0};   // for the BeatStep pad lights (the hub takes them)
   // what the BeatStep pads do, from the MIDI channel they send on (CHAN + pad on the BeatStep):
@@ -100,15 +106,17 @@ class Engine {
     Trig locks;
     Svf filt;
     int lastCut = -1, lastRes = -1, lastType = -1;
+    bool raw = false;          // sampler preview: no filter, drive, envelope or sends
   };
   struct Hit {
     int offset, t;
     Trig trig;
     float vel;
     bool hasTrig;
+    int a = -1, b = -1;        // region (sampler preview)
   };
 
-  void startVoice(int t, const Trig* trig, float vel, const Model& m);
+  void startVoice(int t, const Trig* trig, float vel, const Model& m, int a = -1, int b = -1);
   void renderVoice(Voice& v, int t, const Model& m, float* L, float* R, int from, int to);
   void scheduleStep(int step, int offset, const Model& m, std::vector<MidiOut>* midiOut, double spp);
   int eff(const Voice& v, const Model& m, int t, int k) const {
@@ -148,6 +156,10 @@ class Engine {
   float* recL_ = nullptr;
   float* recR_ = nullptr;
   int recCap_ = 0, recPos_ = 0, recSrc_ = 0;
+  float recThr_ = 0;
+  bool recArmed_ = false;
+  std::vector<float> preL_, preR_;   // pre-roll ring while armed
+  int preW_ = 0, preN_ = 0;
   float rand01() {
     rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
     return (rng_ & 0xFFFFFF) / 16777216.f;

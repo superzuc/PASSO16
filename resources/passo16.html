@@ -112,6 +112,25 @@ dialog input[type=text]{width:100%}
 .rrlist span{display:inline-flex;align-items:center;gap:4px;background:var(--key);border:1px solid var(--line);border-radius:6px;padding:0 0 0 8px;font-size:13px}
 .rrlist button{height:28px;width:28px;padding:0;border:0;background:none}
 .th .cg{font:500 11px "IBM Plex Mono",monospace;color:var(--mute)}dialog p{margin:0 0 10px;font-size:14px;color:var(--mute)}
+[hidden]{display:none!important}
+dialog.wide{width:min(1180px,96vw)}
+.shead{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.shead h2{margin:0}
+#strk{font-size:13px;color:var(--mute);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tabs{display:flex;gap:6px;margin:10px 0}.tab.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.sfig{height:clamp(180px,34vh,320px);touch-action:none;user-select:none}
+.sinfo{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;color:var(--mute)}.sinfo span{flex:1;min-width:220px}
+.sinfo button{height:30px;padding:0 10px}
+.spane{border-top:1px solid var(--line);padding-top:12px}
+.srow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:10px}
+.seg{display:inline-flex}.seg button{border-radius:0}.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0}
+.seg button+button{margin-left:-1px}.seg button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.meter{position:relative;height:14px;border-radius:7px;background:var(--key);border:1px solid var(--line);overflow:hidden;margin:2px 0 12px}
+.meter i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ink);transition:width .05s linear}.meter i.hot{background:var(--acc)}
+.meter b{position:absolute;top:0;bottom:0;width:2px;background:var(--acc)}
+.big{font-weight:700;min-width:150px}#rgo.on{background:var(--acc);border-color:var(--acc);color:#fff}
+#cgo{background:var(--ink);color:var(--bg);border-color:var(--ink)}#cadd.on{background:var(--ink);color:var(--bg)}
+#smsg{min-height:22px;margin:10px 0 0;color:var(--ink)}#chint{margin:0}
+#bsamp{font-weight:700;border-color:var(--acc)}
 @media(max-width:1000px){.panel{grid-template-columns:minmax(0,1fr)}.knobs{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.sq.q{animation:none;background:var(--acc);color:#fff}.led{transition:none}}
 </style>
@@ -143,6 +162,7 @@ dialog input[type=text]{width:100%}
     <div class="trk-head"><input id="tname" type="text" maxlength="14" aria-label="Nome traccia"><span id="sname"></span></div>
     <div class="fig" id="wavebox"><canvas id="wave"></canvas></div>
     <div class="btns">
+      <button id="bsamp" title="Campiona, ritaglia e fai fette sui pad, come una MPC">Campionatore…</button>
       <button id="blib">Libreria…</button>
       <button id="bload">Carica campione</button>
       <button id="bres" title="Registra l'uscita di PASSO-16 dentro la traccia selezionata">Ricampiona uscita</button>
@@ -206,6 +226,8 @@ dialog input[type=text]{width:100%}
     <li>Volume generale: 80 = 0 dB, 100 = +6 dB, senza limitatore (controlla i meter della DAW). Velocity: 100 = colpo pieno, 127 = un po' più forte</li>
     <li>Livello: 100 = volume originale, 127 = +6 dB. Saturazione: scalda e spinge il suono. Tutti e due con p-lock</li>
     <li>Lunghezza 32/48/64: gli step oltre il 16 sono nelle pagine 2–4 (o frecce ← →). “Segui” fa scorrere la pagina con lo step che suona</li>
+    <li><b>Campionatore…</b> (stile MPC): <i>Campiona</i> registra l'ingresso side-chain o l'uscita, anche partendo da solo sopra una soglia; <i>Modifica</i> ritaglia, normalizza, fade, reverse (Annulla modifica torna indietro); <i>Chop</i> trova i colpi (o una griglia, o tagli a mano) e mette ogni fetta su un pad</li>
+    <li>Nel campionatore: rotella = zoom, Shift+rotella = scorri, Spazio = ascolta la selezione o la vista</li>
     <li>Rec live: con la DAW in play e Rec acceso, i pad del BeatStep scrivono i trig sullo step più vicino</li>
   </ul>
 </details>
@@ -231,6 +253,50 @@ dialog input[type=text]{width:100%}
   <p id="bdmsg"></p>
   <div class="btns"><button id="bdok">Salva</button><button id="bdover" hidden>Sovrascrivi</button><button id="bdcancel">Annulla</button></div>
 </dialog>
+<dialog id="sdlg" class="wide" aria-label="Campionatore">
+  <div class="shead"><h2>Campionatore</h2><span id="strk"></span><button id="sclose">Chiudi</button></div>
+  <div class="tabs"><button class="tab on" data-tab="rec">Campiona</button><button class="tab" data-tab="edit">Modifica</button><button class="tab" data-tab="chop">Chop</button></div>
+  <div class="fig sfig" id="swbox"><canvas id="swave"></canvas></div>
+  <div class="sinfo mono"><span id="sinfo"></span><button id="szin" title="Zoom avanti (o rotella sulla forma d'onda)">+</button><button id="szout" title="Zoom indietro">−</button><button id="szsel">Zoom sulla selezione</button><button id="szall">Tutto</button></div>
+  <div class="spane" data-pane="rec">
+    <div class="srow">
+      <label class="fld">Sorgente <select id="rsrc"><option value="1">Ingresso (side-chain)</option><option value="0">Uscita di PASSO-16</option></select></label>
+      <label class="fld">Parte <select id="rmode"><option value="thr">quando supera la soglia</option><option value="now">subito</option></select></label>
+      <label class="fld" id="rthrl">Soglia <input id="rthr" type="range" min="-60" max="-6" value="-36"><output id="rthro">-36 dB</output></label>
+      <label class="fld">Durata max <select id="rsec"><option value="5">5 s</option><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></label>
+    </div>
+    <div class="meter" id="rmeter"><i></i><b></b></div>
+    <div class="srow"><button id="rgo" class="big">Arma</button><span id="rstate" class="mono"></span></div>
+    <p>Il campione va sulla traccia selezionata. <b>Ingresso</b>: in REAPER manda ai canali 3/4 di PASSO-16 la traccia che vuoi campionare (microfono, giradischi, un file…). <b>Uscita</b>: ricampiona quello che suona PASSO-16. Con la soglia parte da solo al primo colpo.</p>
+  </div>
+  <div class="spane" data-pane="edit" hidden>
+    <div class="btns" style="margin-top:0">
+      <button id="eplay">Ascolta</button>
+      <button data-op="trim">Tieni la selezione</button><button data-op="cut">Togli la selezione</button>
+      <button data-op="normalize">Normalizza</button><button data-op="fadein">Fade in</button><button data-op="fadeout">Fade out</button>
+      <button data-op="reverse">Reverse</button><button data-op="silence">Silenzio</button>
+      <button id="eundo">Annulla modifica</button>
+    </div>
+    <p style="margin-top:10px">Trascina sulla forma d'onda per selezionare, clic per sentire da lì. Senza selezione le modifiche valgono su tutto il suono. Ogni modifica salva un WAV nuovo in Documenti\PASSO-16\samples: l'originale resta.</p>
+  </div>
+  <div class="spane" data-pane="chop" hidden>
+    <div class="srow">
+      <div class="seg" id="cmode"><button data-m="tr" class="on">Transienti</button><button data-m="grid">Griglia</button><button data-m="man">A mano</button></div>
+      <label class="fld" id="csensl">Sensibilità <input id="csens" type="range" min="0" max="100" value="50"><output id="csenso">50</output></label>
+      <label class="fld" id="cgridl" hidden>Fette <select id="cgrid"><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="16" selected>16</option><option value="32">32</option></select></label>
+      <button id="cadd" title="Ogni clic sulla forma d'onda aggiunge un taglio (comodo dal telefono)">+ taglio al clic</button>
+      <button id="cclear">Togli i tagli</button>
+    </div>
+    <div class="srow">
+      <label class="fld">Sui pad dalla traccia <select id="cdest"></select></label>
+      <label class="fld">Choke <select id="cchoke"><option value="0">nessuno</option><option value="1">gruppo 1</option><option value="2">gruppo 2</option><option value="3">gruppo 3</option><option value="4">gruppo 4</option></select></label>
+      <button id="cgo" class="big">Metti le fette sui pad</button>
+    </div>
+    <p id="chint"></p>
+    <p>Clic su una fetta = la senti. <b>Shift+clic</b> = nuovo taglio, trascina un taglio per spostarlo, doppio clic per toglierlo. Ogni fetta diventa un WAV e va su una traccia: fetta 1 = pad 1. Con il choke suona una fetta alla volta.</p>
+  </div>
+  <p id="smsg" aria-live="polite"></p>
+</dialog>
 <input type="file" id="file" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" hidden>
 <input type="file" id="bfiles" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" multiple hidden>
 
@@ -255,20 +321,20 @@ let editSeq=0,lastEdit=0;
 function cmd(o){editSeq++;lastEdit=Date.now();sendQ.push(o);if(!sending)flush()}
 const busy=()=>sendQ.length||sending||Object.keys(throttle).length||Date.now()-lastEdit<300;
 async function flush(){sending=true;while(sendQ.length){const o=sendQ.shift();
-  try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify(o)});if(!r.ok&&r.err)status(r.err)}catch(e){setOnline(false)}}sending=false}
+  try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify(o)});if(!r.ok&&r.err){status(r.err);const m=document.getElementById('smsg');if(m&&m.closest('dialog').open)m.textContent=r.err}}catch(e){setOnline(false)}}sending=false}
 let throttle={};
 function cmdThrottled(key,o){const t=throttle[key];if(t){t.o=o;return}throttle[key]={o};cmd(o);setTimeout(()=>{const x=throttle[key];delete throttle[key];if(x.o!==o)cmd(x.o)},35)}
 async function loadState(){const seq=editSeq;try{const s=await api('/api/state');setOnline(true);
   if(S&&(seq!==editSeq||busy())){lastV=-1;return}   // you changed something meanwhile: fetch again later
-  S=s;PR=S.params;CONDS=S.conds;st=S.selT;ss=S.selS;renderAll()}catch(e){setOnline(false)}}
-function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?'plugin collegato · porta '+(S?S.port:''):'plugin non raggiungibile';
+  S=s;PR=S.params;CONDS=S.conds;st=S.selT;ss=S.selS;if(S.build)$('#conn').textContent='plugin collegato · porta '+S.port+' · build '+S.build;renderAll()}catch(e){setOnline(false)}}
+function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?'plugin collegato · porta '+(S?S.port:'')+(S&&S.build?' · build '+S.build:''):'plugin non raggiungibile';
   if(!v)status('Apri REAPER o Ableton con PASSO-16 su una traccia: questa pagina si ricollega da sola')}
 let lastV=0,fetchingState=false;
 async function doPoll(){
   try{const p=await api('/api/poll');setOnline(true);const patChanged=p.pat!==poll.pat;poll=p;
     if((p.v!==lastV||!S)&&!fetchingState&&!dragging&&(!S||!busy())){fetchingState=true;lastV=p.v;await loadState();fetchingState=false;waveFor=''}
     else if(patChanged&&S){ss=-1;renderAll()}
-    renderLive(p)}catch(e){setOnline(false)}
+    renderLive(p);samplerLive(p)}catch(e){setOnline(false)}
   setTimeout(doPoll,online?40:1000)}
 
 /* ---------- griglia ---------- */
@@ -363,7 +429,7 @@ function renderTrack(){renderEuclid();const k=S.tracks[st];
   if(k.rr&&k.rr.length){const a=document.createElement('span');a.textContent='1 · '+k.sample;a.style.paddingRight='8px';rl.appendChild(a);
     k.rr.forEach((r,n)=>{const c=document.createElement('span');c.textContent=(n+2)+' · '+r.name;const x=document.createElement('button');x.textContent='×';x.title='Togli';x.onclick=()=>cmd({c:'rrRemove',t:st,v:r.i});c.appendChild(x);rl.appendChild(c)})}if(document.activeElement!==$('#tname'))$('#tname').value=k.name;
   $('#sname').textContent=k.sample+' · '+(k.frames/k.sr).toFixed(2)+' s';$('#mch').value=k.ch;if(document.activeElement!==$('#mnote'))$('#mnote').value=k.note}
-async function fetchWave(){const key=st+':'+S.tracks[st].frames+':'+S.tracks[st].sample;if(key===waveFor)return;waveFor=key;
+async function fetchWave(){const key=st+':'+S.tracks[st].frames+':'+S.tracks[st].sample+':'+S.tracks[st].sid;if(key===waveFor)return;waveFor=key;
   try{wave=await api('/api/wave?t='+st+'&n=800');drawWave()}catch(e){}}
 function drawWave(){const c=$('#wave'),box=c.parentElement,W=box.clientWidth,H=box.clientHeight;if(!W||!H||!S)return;
   const dpr=window.devicePixelRatio||1;c.width=W*dpr;c.height=H*dpr;const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
@@ -382,7 +448,7 @@ function renderPats(){$('#pats').innerHTML=S.pats.map((p,i)=>`<button class="sq$
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
 function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#volo').textContent=volDb(S.vol);$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
-function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll)}
+function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll);samplerSync()}
 
 $('#play').onclick=()=>{if(!S)return;S.iplay=S.iplay?0:1;cmd({c:'iplay',v:S.iplay});if(S.iplay&&poll.host)status('La DAW è già in play: PASSO-16 segue lei');renderLive(poll)};
 $('#swing').oninput=e=>{S.swing=+e.target.value;$('#swo').textContent=S.swing+'%';cmdThrottled('sw',{c:'swing',v:S.swing})};
@@ -503,6 +569,131 @@ $('#pclose').onclick=()=>dlg.close();
 function fromBrowser(j){const keys=PR.map(p=>p.k);
   return{swing:j.swing,vol:80,tracks:j.kit.map(k=>({name:k.name,mute:k.mute?1:0,solo:k.solo?1:0,ch:k.ch||0,note:k.note||60,p:keys.map(x=>k.p[x])})),
     pats:j.pats.map(P=>({len:P.len,trigs:P.tr.flatMap((row,t)=>row.map((g,s)=>g?[t,s,g.prob,g.cond||0,Object.entries(g.p).map(([k,v])=>[keys.indexOf(k),v])]:null).filter(Boolean))}))}}
+
+/* ---------- campionatore (stile MPC): campiona, modifica, chop sui pad ---------- */
+const sdlg=$('#sdlg'),swc=$('#swave');
+const SM={t:0,frames:0,sr:48000,sid:-1,va:0,vb:0,wave:null,sel:null,cuts:[0],mode:'tr',tab:'rec',lvl:0,wasRec:0,wfT:0,trT:0,addMode:0};
+const fsec=f=>{const s=f/(SM.sr||48000);return s.toFixed(s<10?3:2)+' s'};
+function smsg(m){$('#smsg').textContent=m||''}
+$('#cdest').innerHTML=Array.from({length:NT},(_,i)=>`<option value="${i}">${i+1}</option>`).join('');
+function openSampler(tab){if(!S)return;SM.t=st;SM.sid=-1;SM.sel=null;SM.wave=null;smsg('');$('#cdest').value='0';
+  sdlg.showModal();setTab(tab||SM.tab);samplerSync()}
+function setTab(t){if(t!==SM.tab)smsg('');SM.tab=t;sdlg.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
+  sdlg.querySelectorAll('.spane').forEach(p=>p.hidden=p.dataset.pane!==t);
+  if(t==='chop'){if(SM.mode==='tr')fetchCuts();else if(SM.mode==='grid')gridCuts()}
+  info();drawSW()}
+sdlg.querySelector('.tabs').onclick=e=>{const b=e.target.closest('.tab');if(b)setTab(b.dataset.tab)};
+$('#sclose').onclick=()=>sdlg.close();
+// lo stato del plugin è cambiato: nuovo suono sulla traccia (registrato, modificato, chop)
+function samplerSync(){if(!sdlg.open||!S)return;SM.t=st;const k=S.tracks[SM.t];
+  $('#strk').textContent='Traccia '+(SM.t+1)+' · '+k.name+' · '+k.sample;
+  if(k.sid!==SM.sid){const newLen=k.frames!==SM.frames;SM.sid=k.sid;SM.frames=k.frames;SM.sr=k.sr;
+    if(newLen||SM.vb>SM.frames||SM.vb<=SM.va){SM.va=0;SM.vb=SM.frames;SM.sel=null}
+    if(SM.mode==='tr')fetchCuts();else if(SM.mode==='grid')gridCuts();else SM.cuts=SM.cuts.filter(c=>c<SM.frames);
+    if(!SM.cuts.length)SM.cuts=[0];
+    fetchSW()}
+  $('#eundo').disabled=!k.sundo;info();drawSW()}
+function fetchSW(){if(!sdlg.open)return;clearTimeout(SM.wfT);SM.wfT=setTimeout(async()=>{
+  const W=Math.max(200,Math.round(swc.parentElement.clientWidth));
+  try{const w=await api(`/api/wave?t=${SM.t}&n=${Math.min(4000,W)}&a=${Math.floor(SM.va)}&b=${Math.ceil(SM.vb)}`);if(w.ok){SM.wave=w;drawSW()}}catch(e){}},40)}
+function fetchCuts(){clearTimeout(SM.trT);SM.trT=setTimeout(async()=>{
+  try{const r=await api('/api/transients?t='+SM.t+'&sens='+$('#csens').value);if(r.ok&&SM.mode==='tr'){SM.cuts=r.pts;info();drawSW()}}catch(e){}},80)}
+function gridCuts(){const n=+$('#cgrid').value;SM.cuts=Array.from({length:n},(_,i)=>Math.round(i*SM.frames/n));info();drawSW()}
+function setView(a,b){const s=Math.max(256,b-a);if(a<0){a=0;b=s}if(b>SM.frames){b=SM.frames;a=Math.max(0,b-s)}SM.va=a;SM.vb=b;drawSW();fetchSW();info()}
+const selAB=()=>SM.sel?[Math.round(Math.min(SM.sel[0],SM.sel[1])),Math.round(Math.max(SM.sel[0],SM.sel[1]))]:null;
+function play(a,b){cmd({c:'hit',t:SM.t,a:Math.round(a),b:Math.round(b)})}
+function playSlice(f){const c=SM.cuts;let i=-1;for(let k=0;k<c.length;k++)if(c[k]<=f)i=k;
+  if(i<0){play(0,c[0]);return}play(c[i],i+1<c.length?c[i+1]:SM.frames)}
+function info(){const el=$('#sinfo');if(!SM.frames){el.textContent='';return}
+  const view='vista '+fsec(SM.va)+' – '+fsec(SM.vb)+' di '+fsec(SM.frames);
+  if(SM.tab==='edit'){const s=selAB();el.textContent=(s?'selezione '+fsec(s[0])+' – '+fsec(s[1])+' ('+fsec(s[1]-s[0])+')':'nessuna selezione: le modifiche valgono su tutto il suono')+' · '+view}
+  else if(SM.tab==='chop'){const n=SM.cuts.length;el.textContent=n+(n===1?' fetta':' fette')+' · '+view;chopHint()}
+  else el.textContent=view}
+function chopHint(){const n=SM.cuts.length,d=+$('#cdest').value||0,fit=Math.min(n,NT-d);
+  $('#cgo').textContent=fit?'Metti '+fit+(fit===1?' fetta':' fette')+' sui pad':'Metti le fette sui pad';$('#cgo').disabled=!fit;
+  let h=fit?'Tracce '+(d+1)+'–'+(d+fit)+': i loro suoni vengono sostituiti (Annulla modifica li riporta).':'Nessun taglio.';
+  if(n>fit)h+=' Le ultime '+(n-fit)+' fette non entrano: togli dei tagli o parti da una traccia con il numero più basso.';
+  if(fit&&SM.t>=d&&SM.t<d+fit)h+=' Anche questa traccia viene sostituita: l\'originale resta in Libreria.';
+  $('#chint').textContent=h}
+// disegno: forma d'onda della vista, selezione (Modifica), tagli numerati (Chop), righello in secondi
+function drawSW(){const box=swc.parentElement,W=box.clientWidth,H=box.clientHeight;if(!W||!H||!sdlg.open)return;
+  const dpr=window.devicePixelRatio||1;swc.width=W*dpr;swc.height=H*dpr;const g=swc.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  const cs=getComputedStyle(box),ink=cs.color,line=cs.borderTopColor,mute=getComputedStyle(document.documentElement).getPropertyValue('--mute').trim()||'#888';
+  const RH=20,WH=H-RH,mid=WH/2,span=Math.max(1,SM.vb-SM.va),X=f=>(f-SM.va)/span*W;
+  if(SM.tab==='chop'){const c=SM.cuts;for(let i=0;i<c.length;i++)if(i%2){const x0=X(c[i]),x1=X(i+1<c.length?c[i+1]:SM.frames);g.fillStyle='rgba(127,127,127,.13)';g.fillRect(x0,0,x1-x0,WH)}}
+  const s=SM.tab==='edit'&&selAB();if(s){g.fillStyle='rgba(255,91,69,.2)';g.fillRect(X(s[0]),0,Math.max(1,X(s[1])-X(s[0])),WH)}
+  g.fillStyle=line;g.fillRect(0,Math.round(mid),W,1);
+  const w=SM.wave;if(w&&w.ok){const pk=w.peaks,np=pk.length/2,ws=Math.max(1,w.b-w.a);g.fillStyle=ink;
+    for(let x=0;x<W;x++){const f=SM.va+(x+.5)/W*span,i=Math.floor((f-w.a)/ws*np);if(i<0||i>=np)continue;const mn=pk[i*2],mx=pk[i*2+1];g.fillRect(x,mid-mx*mid*.92,1,Math.max(1,(mx-mn)*mid*.92))}}
+  g.font='11px "IBM Plex Mono",monospace';
+  if(SM.tab==='chop'){const avail=NT-(+$('#cdest').value||0);SM.cuts.forEach((f,i)=>{const x=Math.round(X(f))+.5;if(x<-20||x>W+1)return;const on=i<avail;
+    g.strokeStyle=on?'#ff5b45':line;g.lineWidth=on?2:1;g.beginPath();g.moveTo(x,0);g.lineTo(x,WH);g.stroke();
+    g.fillStyle=on?'#ff5b45':mute;g.fillRect(x-1,0,on?16:14,14);g.fillStyle='#fff';g.fillText(String(i+1),x+2,11)})}
+  // righello
+  g.fillStyle=line;g.fillRect(0,WH,W,1);const secs=span/SM.sr,steps=[.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,20,30,60];
+  const st_=steps.find(v=>v/secs*W>=80)||60;g.fillStyle=mute;
+  for(let t=Math.ceil(SM.va/SM.sr/st_)*st_;t*SM.sr<=SM.vb;t+=st_){const x=Math.round(X(t*SM.sr))+.5;g.fillRect(x,WH,1,5);g.fillText((st_<.01?t.toFixed(3):st_<1?t.toFixed(2):t.toFixed(0))+' s',x+3,H-5)}}
+new ResizeObserver(()=>{drawSW();fetchSW()}).observe($('#swbox'));
+// mouse e touch sulla forma d'onda
+let pd=null;
+const fAt=e=>{const r=swc.getBoundingClientRect();return Math.max(0,Math.min(SM.frames,Math.round(SM.va+(e.clientX-r.left)/r.width*(SM.vb-SM.va))))};
+const nearCut=e=>{const r=swc.getBoundingClientRect(),x=e.clientX-r.left;let best=-1,bd=7;
+  SM.cuts.forEach((f,i)=>{const d=Math.abs((f-SM.va)/(SM.vb-SM.va)*r.width-x);if(d<bd){bd=d;best=i}});return best};
+function addCut(f){if(SM.cuts.some(c=>Math.abs(c-f)<64))return;SM.cuts.push(f);SM.cuts.sort((a,b)=>a-b);setMode('man',true);info();drawSW()}
+swc.onpointerdown=e=>{if(!SM.frames||e.button>0)return;swc.setPointerCapture(e.pointerId);const f=fAt(e);
+  if(SM.tab==='chop'){const i=nearCut(e);if(i>=0&&!e.shiftKey){pd={k:'cut',i,x:e.clientX,moved:0};return}
+    if(e.shiftKey||SM.addMode){addCut(f);return}pd={k:'click',f};return}
+  pd={k:'sel',f0:f,x:e.clientX,moved:0}};
+swc.onpointermove=e=>{if(!pd){swc.style.cursor=SM.tab==='chop'&&nearCut(e)>=0?'ew-resize':'crosshair';return}const f=fAt(e);
+  if(pd.k==='cut'){if(Math.abs(e.clientX-pd.x)>2)pd.moved=1;if(pd.moved){SM.cuts[pd.i]=f;SM.cuts.sort((a,b)=>a-b);pd.i=SM.cuts.indexOf(f);setMode('man',true);info();drawSW()}}
+  else if(pd.k==='sel'&&(pd.moved||Math.abs(e.clientX-pd.x)>3)){pd.moved=1;SM.sel=[pd.f0,f];info();drawSW()}};
+swc.onpointerup=()=>{if(!pd)return;const p=pd;pd=null;
+  if(p.k==='click')playSlice(p.f);
+  else if(p.k==='sel'){if(!p.moved){SM.sel=null;info();drawSW();play(p.f0,SM.frames)}else{const s=selAB();if(s&&s[1]-s[0]<32)SM.sel=null;info();drawSW()}}};
+swc.ondblclick=e=>{if(SM.tab!=='chop')return;const i=nearCut(e);if(i>=0&&SM.cuts.length>1){SM.cuts.splice(i,1);setMode('man',true);info();drawSW()}};
+swc.onwheel=e=>{if(!SM.frames)return;e.preventDefault();const r=swc.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width,span=SM.vb-SM.va;
+  if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){const d=(e.deltaX||e.deltaY)/r.width*span;setView(SM.va+d,SM.vb+d)}
+  else{const ns=Math.max(256,Math.min(SM.frames,span*(e.deltaY>0?1.25:0.8))),c=SM.va+fx*span;setView(c-fx*ns,c-fx*ns+ns)}};
+$('#szall').onclick=()=>setView(0,SM.frames);
+$('#szsel').onclick=()=>{const s=selAB();if(s)setView(s[0]-(s[1]-s[0])*.05,s[1]+(s[1]-s[0])*.05);else smsg('Prima seleziona una parte (scheda Modifica)')};
+$('#szin').onclick=()=>{const c=(SM.va+SM.vb)/2,h=(SM.vb-SM.va)*.35;setView(c-h,c+h)};
+$('#szout').onclick=()=>{const c=(SM.va+SM.vb)/2,h=(SM.vb-SM.va)*.75;setView(c-h,c+h)};
+sdlg.addEventListener('keydown',e=>{if(e.code!=='Space'||e.target.closest('input,select'))return;e.preventDefault();
+  const s=selAB();if(SM.tab==='edit'&&s)play(s[0],s[1]);else play(SM.va,SM.vb)});
+// campiona
+const thrPos=()=>{const v=+$('#rthr').value;$('#rthro').textContent=v+' dB';$('#rmeter b').style.left=((v+60)/60*100)+'%';$('#rmeter b').hidden=$('#rmode').value!=='thr';$('#rthrl').hidden=$('#rmode').value!=='thr'};
+$('#rthr').oninput=thrPos;$('#rmode').onchange=thrPos;thrPos();
+$('#rgo').onclick=()=>{if(poll.rec){cmd({c:'recStop'});return}
+  const src=+$('#rsrc').value,thr=$('#rmode').value==='thr'?+$('#rthr').value:-100;
+  cmd({c:'recStart',v:src,t:SM.t,thr,sec:+$('#rsec').value});SM.wasRec=1;
+  smsg(thr>-90?'Armato: parte da solo quando il suono supera '+thr+' dB (tiene 10 ms prima del colpo)':'Registro… premi Stop quando hai finito')};
+function samplerLive(p){if(!sdlg.open)return;const src=+$('#rsrc').value,pk=src?p.inPk:p.outPk;
+  SM.lvl=Math.max(pk||0,SM.lvl*.8);const db=SM.lvl>1e-5?20*Math.log10(SM.lvl):-99;
+  const bar=$('#rmeter i');bar.style.width=Math.max(0,Math.min(100,(db+60)/60*100))+'%';bar.classList.toggle('hot',db>-1);
+  $('#rgo').textContent=p.rec?'Stop':($('#rmode').value==='thr'?'Arma':'Registra');$('#rgo').classList.toggle('on',!!p.rec);
+  $('#rstate').textContent=p.recArm?'In attesa del suono…':p.rec?'Registro · '+(p.recSec||0).toFixed(1)+' s':(db>-99?'livello '+db.toFixed(1)+' dB':'nessun segnale'+(src?': instrada una traccia nell\'ingresso side-chain':''));
+  if(SM.wasRec&&!p.rec){SM.wasRec=0;smsg('Fatto: il campione è sulla traccia '+(SM.t+1)+'. Ritaglialo in Modifica o fanne fette in Chop')}}
+// modifica
+sdlg.querySelectorAll('[data-op]').forEach(b=>b.onclick=()=>{const op=b.dataset.op,s=selAB();
+  if((op==='trim'||op==='cut')&&!s){smsg('Prima seleziona una parte trascinando sulla forma d\'onda');return}
+  cmd({c:'edit',t:SM.t,op,a:s?s[0]:-1,b:s?s[1]:-1});if(op==='trim'||op==='cut')SM.sel=null;
+  smsg(b.textContent+(s&&op!=='trim'&&op!=='cut'?' sulla selezione':'')+': fatto (salvato come WAV nuovo, l\'originale resta)')});
+$('#eundo').onclick=()=>{cmd({c:'sampUndo',t:SM.t});smsg('Torno al suono di prima')};
+$('#eplay').onclick=()=>{const s=selAB()||[0,SM.frames];play(s[0],s[1])};
+// chop
+function setMode(m,quiet){SM.mode=m;$('#cmode').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
+  $('#csensl').hidden=m!=='tr';$('#cgridl').hidden=m!=='grid';if(quiet)return;
+  if(m==='tr')fetchCuts();else if(m==='grid')gridCuts();info();drawSW()}
+$('#cmode').onclick=e=>{const b=e.target.closest('button');if(b)setMode(b.dataset.m)};
+$('#csens').oninput=e=>{$('#csenso').textContent=e.target.value;if(SM.mode==='tr')fetchCuts()};
+$('#cgrid').onchange=()=>{if(SM.mode==='grid')gridCuts()};
+$('#cclear').onclick=()=>{SM.cuts=[0];setMode('man',true);info();drawSW()};
+$('#cadd').onclick=()=>{SM.addMode^=1;$('#cadd').classList.toggle('on',!!SM.addMode)};
+$('#cdest').onchange=()=>{info();drawSW()};
+$('#cgo').onclick=()=>{const d=+$('#cdest').value,fit=Math.min(SM.cuts.length,NT-d);if(!fit)return;
+  cmd({c:'chop',t:SM.t,pts:SM.cuts,dest:d,choke:+$('#cchoke').value});
+  smsg('Fatto: '+fit+(fit===1?' fetta':' fette')+' sulle tracce '+(d+1)+'–'+(d+fit)+'. Suonale dai pad del BeatStep (o Q…K sulla tastiera)')};
+$('#bsamp').onclick=()=>openSampler();
 
 document.addEventListener('keydown',e=>{if(!S||e.target.closest('input,select,textarea,dialog'))return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();cmd({c:'undo'});return}

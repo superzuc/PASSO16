@@ -1,5 +1,7 @@
 // Hub + engine without HTTP: commands, live rec, BeatStep CC, samples, saved state.
 #include <cassert>
+#include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <cstdio>
 #include <thread>
@@ -187,6 +189,86 @@ int main() {
     CHECK(e.models.front().pat[0].tr[0][0].locked(P_DRIVE) && e.models.front().pat[0].tr[0][0].lock[P_DRIVE] == 90);
     run(e, tr, 1, {{0, 0xB0, 36, 127}}); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
     CHECK(e.models.front().trk[e.models.front().selT].p[P_DRIVE] == 127);   // CC 36 = saturation
+  }
+  // ---------------- sampler: transients, chop on pads, edits, preview, threshold recording
+  {
+    Sample src; src.sr = 48000; src.L.assign(48000, 0.f);
+    uint32_t rs = 777;
+    for (int hit = 0; hit < 4; hit++)
+      for (int i = 0; i < 6000; i++) {
+        rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5;
+        src.L[hit * 12000 + 200 + i] = (float)(((rs & 0xFFFF) / 32768.0 - 1.0) * 0.6 * std::exp(-i / 900.0));
+      }
+    auto wav = writeWavFloat(src);
+    CHECK(h.loadSampleWav(3, "Break", std::string((const char*)wav.data(), wav.size())).find("true") != std::string::npos);
+    run(e, tr, 2);
+    std::string tj = h.transientsJson(3, 50);
+    std::printf("transients %s\n", tj.c_str());
+    J tp; CHECK(parseJson(tj, tp));
+    CHECK(tp["pts"].size() == 4);
+    for (int k = 1; k < 4 && k < (int)tp["pts"].size(); k++) CHECK(std::abs(tp["pts"][k].i() - (k * 12000 + 200)) < 200);
+    // chop the 4 hits onto tracks 9..12, choke group 2
+    CHECK(h.command("{\"c\":\"chop\",\"t\":3,\"pts\":[0,12000,24000,36000],\"dest\":8,\"choke\":2}").find("true") != std::string::npos);
+    run(e, tr, 2);
+    std::string sj = h.stateJson();
+    J sp; CHECK(parseJson(sj, sp));
+    for (int k = 8; k < 12; k++) {
+      CHECK(sp["tracks"][k]["frames"].i() == 12000);
+      CHECK(sp["tracks"][k]["choke"].i() == 2);
+    }
+    CHECK(sp["tracks"][8]["name"].str() == "BREAK 01");
+    CHECK(sp["tracks"][11]["sample"].str() == "Break 04");
+    // edits on track 9: normalize, trim, undo, undo
+    CHECK(h.command("{\"c\":\"edit\",\"t\":8,\"op\":\"normalize\"}").find("true") != std::string::npos);
+    run(e, tr, 2);
+    { const Sample* x = e.sampleOf(8); float pk = 0; for (float v : x->L) pk = std::max(pk, std::fabs(v)); CHECK(std::fabs(pk - 0.966f) < 0.01f); }
+    CHECK(h.command("{\"c\":\"edit\",\"t\":8,\"op\":\"trim\",\"a\":100,\"b\":2100}").find("true") != std::string::npos);
+    run(e, tr, 2);
+    CHECK(e.sampleOf(8)->frames() == 2000);
+    CHECK(h.command("{\"c\":\"sampUndo\",\"t\":8}").find("true") != std::string::npos);
+    run(e, tr, 2);
+    CHECK(e.sampleOf(8)->frames() == 12000);
+    { const Sample* x = e.sampleOf(8); float pk = 0; for (float v : x->L) pk = std::max(pk, std::fabs(v)); CHECK(std::fabs(pk - 0.966f) < 0.01f); }
+    CHECK(h.command("{\"c\":\"sampUndo\",\"t\":8}").find("true") != std::string::npos);
+    CHECK(h.command("{\"c\":\"sampUndo\",\"t\":8}").find("true") != std::string::npos);   // back to the built-in
+    CHECK(h.command("{\"c\":\"sampUndo\",\"t\":8}").find("false") != std::string::npos);
+    run(e, tr, 2);
+    CHECK(e.sampleOf(8) == builtinSample(8));
+    // preview of frames 200..700 of track 12 (slice 04): sound only there
+    tr.playing = false; h.command("{\"c\":\"iplay\",\"v\":0}");
+    run(e, tr, 400);
+    h.command("{\"c\":\"hit\",\"t\":11,\"a\":200,\"b\":700}");
+    {
+      std::vector<float> L(1024), R(1024); std::vector<MidiOut> mo;
+      e.process(tr, nullptr, 0, nullptr, nullptr, L.data(), R.data(), 1024, &mo);
+      float early = 0, late = 0;
+      for (int i = 0; i < 500; i++) early = std::max(early, std::fabs(L[i]));
+      for (int i = 520; i < 1024; i++) late = std::max(late, std::fabs(L[i]));
+      std::printf("preview early %.3f late %.5f\n", early, late);
+      CHECK(early > 0.1f && late < 1e-4f);
+    }
+    // threshold recording from the side-chain input onto track 13: waits for the sound, keeps 10 ms before
+    CHECK(h.command("{\"c\":\"recStart\",\"v\":1,\"t\":12,\"thr\":-20,\"sec\":2}").find("true") != std::string::npos);
+    {
+      std::vector<float> L(256), R(256), in(256, 0.f); std::vector<MidiOut> mo;
+      for (int b = 0; b < 12; b++) {
+        if (b == 3) for (int i = 100; i < 256; i++) in[i] = 0.5f;
+        if (b == 0) for (int i = 0; i < 256; i++) in[i] = 0.01f * (i & 1);   // noise under the threshold
+        else if (b < 3) std::fill(in.begin(), in.end(), 0.f);
+        e.process(tr, nullptr, 0, in.data(), in.data(), L.data(), R.data(), 256, &mo);
+        if (b == 1) CHECK(e.recArmed.load() && e.recFrames.load() == 0);
+      }
+      CHECK(!e.recArmed.load());
+      h.command("{\"c\":\"recStop\"}");
+      e.process(tr, nullptr, 0, in.data(), in.data(), L.data(), R.data(), 256, &mo);
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+      run(e, tr, 2);
+      const Sample* x = e.sampleOf(12);
+      std::printf("rec frames %d\n", x->frames());
+      CHECK(x->frames() == 480 + 156 + 8 * 256);
+      CHECK(x->L[480] == 0.5f && x->L[479] == 0.f);
+    }
+    CHECK(h.pollJson().find("\"inPk\":") != std::string::npos);
   }
   std::printf("poll %s\n", h.pollJson().c_str());
   h.stop();

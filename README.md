@@ -14,7 +14,7 @@ Senza JUCE: VST3 SDK di Steinberg (licenza MIT dalla 3.8) e basta, come GL-8.
 - swing, mute/solo, rec live dai pad (quantizzato allo step più vicino)
 - 16 suoni interni generati in codice; carichi i tuoi (wav, mp3, aiff, flac…): finiscono in
   `Documenti\PASSO-16\samples`
-- **ricampionamento** dell'uscita (o dell'ingresso side-chain) dentro una traccia, max 30 s
+- **campionatore stile MPC**: campiona l'ingresso o l'uscita (anche a soglia), modifica il suono, chop delle fette sui pad
 - uscita MIDI per traccia verso synth esterni (in REAPER; Ableton non legge il MIDI in uscita dei VST3)
 - tutto si salva col progetto della DAW
 
@@ -78,6 +78,19 @@ Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI cl
 una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep
 (REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
 riga Output del BeatStep). L'ingresso invece resta acceso. Lo stato si legge nel pannello.
+
+## Campionatore (stile MPC)
+
+Il pulsante **Campionatore…** sotto la forma d'onda apre il campionatore sulla traccia selezionata.
+
+| Scheda | Cosa fa |
+| --- | --- |
+| **Campiona** | registra l'ingresso side-chain (in REAPER: manda la traccia ai canali 3/4 di PASSO-16) o l'uscita di PASSO-16. Può partire da solo quando il suono supera una soglia (tiene 10 ms prima del colpo), fino a 120 s. Il meter mostra il livello della sorgente |
+| **Modifica** | trascina per selezionare: tieni o togli la selezione, normalizza, fade in / out, reverse, silenzio. **Annulla modifica** torna al suono di prima (anche dopo un chop) |
+| **Chop** | trova i colpi (transienti, con sensibilità), o una griglia di 2–32 fette, o tagli a mano. Clic = senti la fetta, Shift+clic = nuovo taglio, trascina per spostare, doppio clic per togliere. **Metti le fette sui pad**: ogni fetta diventa un WAV e va su una traccia, dalla traccia scelta in giù (fetta 1 = pad 1), con il choke se vuoi una fetta alla volta |
+
+Rotella = zoom, Shift+rotella = scorri, Spazio = ascolta. Ogni modifica e ogni fetta è un WAV nuovo in
+`Documenti\PASSO-16\samples` (le fette in una cartella `<nome> chop …`): l'originale non si tocca mai.
 
 ## Banche e libreria
 
