@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cstring>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -112,64 +114,195 @@ Hub::Hub(Engine& e) : eng_(e) {
 
 Hub::~Hub() { stop(); }
 
-bool Hub::start(int firstPort) {
-  if (run_) return true;
-  run_ = true;
-  pumpThread_ = std::thread([this] { pump(); });
-  srv_ = std::make_unique<httplib::Server>();
-  auto& s = *srv_;
-  auto json = [](httplib::Response& r, const std::string& body) {
-    r.set_header("Cache-Control", "no-store");
-    r.set_content(body, "application/json; charset=utf-8");
+// ------------------------------------------------------------------ the shared web server
+// One server for every PASSO-16 in the process (Windows shares the DLL between them): the first
+// one starts it, the last one stops it. Instance n answers at /n/ and /n/api/...; "/" and /api/...
+// are the first one (a single PASSO-16 works as before).
+namespace {
+struct Router {
+  std::mutex lifeMu;                 // start / stop of the server
+  std::mutex mu;                     // the list
+  std::condition_variable cv;
+  struct Entry { Hub* h; int n; int busy; };
+  std::vector<Entry> hubs;
+  std::unique_ptr<httplib::Server> srv;
+  std::thread th;
+  int port = 0;
+
+  // a hub for a request: kept alive until give() (stop() waits for it)
+  Hub* take(int n) {
+    std::lock_guard<std::mutex> lk(mu);
+    Entry* best = nullptr;
+    for (auto& e : hubs)
+      if (n > 0 ? e.n == n : (!best || e.n < best->n)) best = &e;
+    if (!best) return nullptr;
+    best->busy++;
+    return best->h;
+  }
+  void give(Hub* h) {
+    std::lock_guard<std::mutex> lk(mu);
+    for (auto& e : hubs) if (e.h == h) e.busy--;
+    cv.notify_all();
+  }
+  std::string listJson() {
+    std::lock_guard<std::mutex> lk(mu);
+    std::vector<std::pair<int, Hub*>> v;
+    for (auto& e : hubs) v.push_back({e.n, e.h});
+    std::sort(v.begin(), v.end());
+    std::string o = "[";
+    for (size_t i = 0; i < v.size(); i++)
+      o += std::string(i ? "," : "") + "{\"n\":" + std::to_string(v[i].first) + ",\"track\":" + jsonStr(v[i].second->trackName()) + "}";
+    return o + "]";
+  }
+  int add(Hub* h, int firstPort);
+  void remove(Hub* h);
+  void serve(int firstPort);
+};
+Router& router() {
+  static Router* r = new Router();   // never destroyed: no thread to join while the DLL unloads
+  return *r;
+}
+
+struct Lease {
+  Hub* h;
+  explicit Lease(int n) : h(router().take(n)) {}
+  ~Lease() { if (h) router().give(h); }
+};
+int instOf(const httplib::Request& q) {
+  return q.matches.size() > 1 && q.matches[1].matched ? std::atoi(q.matches[1].str().c_str()) : 0;
+}
+void jsonOut(httplib::Response& r, const std::string& body) {
+  r.set_header("Cache-Control", "no-store");
+  r.set_content(body, "application/json; charset=utf-8");
+}
+
+void Router::serve(int firstPort) {
+  srv = std::make_unique<httplib::Server>();
+  auto& s = *srv;
+  // every route: /api/x (the first PASSO-16) or /<n>/api/x
+  auto get = [&s](const char* path, std::function<void(Hub&, const httplib::Request&, httplib::Response&)> f) {
+    s.Get(std::string(R"((?:/(\d+))?)") + path, [f](const httplib::Request& q, httplib::Response& r) {
+      Lease l(instOf(q));
+      if (!l.h) { r.status = 404; jsonOut(r, "{\"ok\":false,\"err\":\"nessun PASSO-16 con questo numero\"}"); return; }
+      f(*l.h, q, r);
+    });
   };
-  s.Get("/", [](const httplib::Request&, httplib::Response& r) {
+  auto post = [&s](const char* path, std::function<void(Hub&, const httplib::Request&, httplib::Response&)> f) {
+    s.Post(std::string(R"((?:/(\d+))?)") + path, [f](const httplib::Request& q, httplib::Response& r) {
+      Lease l(instOf(q));
+      if (!l.h) { r.status = 404; jsonOut(r, "{\"ok\":false,\"err\":\"nessun PASSO-16 con questo numero\"}"); return; }
+      f(*l.h, q, r);
+    });
+  };
+  auto page = [](const httplib::Request& q, httplib::Response& r) {
+    int n = instOf(q);
+    if (n > 0) {
+      Lease l(n);
+      if (!l.h) {
+        r.status = 404;
+        r.set_content("<!doctype html><meta charset=utf-8><title>PASSO-16</title><body style=\"font:16px sans-serif;"
+                      "background:#111;color:#eee;padding:24px\">Nessun PASSO-16 numero " + std::to_string(n) +
+                      ". <a style=\"color:#9cf\" href=\"/\">Vai al primo</a></body>", "text/html; charset=utf-8");
+        return;
+      }
+    }
     r.set_header("Cache-Control", "no-store");
     r.set_content(builtinPage(), "text/html; charset=utf-8");
+  };
+  s.Get(R"(/(\d+)/?)", page);
+  s.Get("/", page);
+  get("/api/state", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.stateJson()); });
+  get("/api/poll", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.pollJson()); });
+  get("/api/instances", [](Hub&, const httplib::Request&, httplib::Response& r) {
+    jsonOut(r, "{\"list\":" + router().listJson() + "}");
   });
-  s.Get("/api/state", [this, json](const httplib::Request&, httplib::Response& r) { json(r, stateJson()); });
-  s.Get("/api/poll", [this, json](const httplib::Request&, httplib::Response& r) { json(r, pollJson()); });
-  s.Post("/api/cmd", [this, json](const httplib::Request& q, httplib::Response& r) { json(r, command(q.body)); });
-  s.Post("/api/sample", [this, json](const httplib::Request& q, httplib::Response& r) {
+  post("/api/cmd", [](Hub& h, const httplib::Request& q, httplib::Response& r) { jsonOut(r, h.command(q.body)); });
+  post("/api/sample", [](Hub& h, const httplib::Request& q, httplib::Response& r) {
     int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : -1;
-    json(r, loadSampleWav(t, q.has_param("name") ? q.get_param_value("name") : "campione", q.body));
+    jsonOut(r, h.loadSampleWav(t, q.has_param("name") ? q.get_param_value("name") : "campione", q.body));
   });
-  s.Get("/api/wave", [this, json](const httplib::Request& q, httplib::Response& r) {
+  get("/api/wave", [](Hub& h, const httplib::Request& q, httplib::Response& r) {
     int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
     int n = q.has_param("n") ? std::atoi(q.get_param_value("n").c_str()) : 600;
     int a = q.has_param("a") ? std::atoi(q.get_param_value("a").c_str()) : -1;
     int b = q.has_param("b") ? std::atoi(q.get_param_value("b").c_str()) : -1;
-    json(r, waveJson(t, n, a, b));
+    jsonOut(r, h.waveJson(t, n, a, b));
   });
-  s.Get("/api/transients", [this, json](const httplib::Request& q, httplib::Response& r) {
+  get("/api/transients", [](Hub& h, const httplib::Request& q, httplib::Response& r) {
     int t = q.has_param("t") ? std::atoi(q.get_param_value("t").c_str()) : 0;
     int sens = q.has_param("sens") ? std::atoi(q.get_param_value("sens").c_str()) : 50;
-    json(r, transientsJson(t, sens));
+    jsonOut(r, h.transientsJson(t, sens));
   });
-  s.Get("/api/banks", [this, json](const httplib::Request&, httplib::Response& r) { json(r, banksJson()); });
-  s.Get("/api/library", [this, json](const httplib::Request&, httplib::Response& r) { json(r, libraryJson()); });
-  s.Post("/api/bankfile", [this, json](const httplib::Request& q, httplib::Response& r) {
-    json(r, importBankFile(q.has_param("bank") ? q.get_param_value("bank") : "",
-                           q.has_param("file") ? q.get_param_value("file") : "", q.body));
+  get("/api/banks", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.banksJson()); });
+  get("/api/library", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.libraryJson()); });
+  post("/api/bankfile", [](Hub& h, const httplib::Request& q, httplib::Response& r) {
+    jsonOut(r, h.importBankFile(q.has_param("bank") ? q.get_param_value("bank") : "",
+                                q.has_param("file") ? q.get_param_value("file") : "", q.body));
   });
   s.set_payload_max_length(200u * 1024 * 1024);
   for (int p = firstPort; p < firstPort + 10; p++) {
     if (s.bind_to_port("0.0.0.0", p)) {
-      port_ = p;
-      srvThread_ = std::thread([this] { srv_->listen_after_bind(); });
-      srv_->wait_until_ready();   // else a stop() right after start() (the validator does it) is lost
-      return true;
+      port = p;
+      th = std::thread([this] { srv->listen_after_bind(); });
+      srv->wait_until_ready();   // else a stop() right after start() (the validator does it) is lost
+      return;
     }
   }
-  return false;
+  srv.reset();
+  port = 0;
+}
+
+int Router::add(Hub* h, int firstPort) {
+  std::lock_guard<std::mutex> life(lifeMu);
+  int n = 1;
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    for (bool used = true; used; ) {   // the lowest free number
+      used = false;
+      for (auto& e : hubs) if (e.n == n) { used = true; n++; break; }
+    }
+    hubs.push_back({h, n, 0});
+  }
+  if (!srv) serve(firstPort);
+  return n;
+}
+
+void Router::remove(Hub* h) {
+  std::lock_guard<std::mutex> life(lifeMu);
+  bool empty;
+  {
+    std::unique_lock<std::mutex> lk(mu);
+    cv.wait(lk, [&] {   // a request still working on it
+      for (auto& e : hubs) if (e.h == h) return e.busy <= 0;
+      return true;
+    });
+    hubs.erase(std::remove_if(hubs.begin(), hubs.end(), [&](const Entry& e) { return e.h == h; }), hubs.end());
+    empty = hubs.empty();
+  }
+  if (empty && srv) {
+    srv->stop();
+    if (th.joinable()) th.join();
+    srv.reset();
+    port = 0;
+  }
+}
+}  // namespace
+
+int Hub::port() const { return router().port; }
+
+bool Hub::start(int firstPort) {
+  if (run_) return true;
+  run_ = true;
+  pumpThread_ = std::thread([this] { pump(); });
+  inst_ = router().add(this, firstPort);
+  return port() > 0;
 }
 
 void Hub::stop() {
   if (!run_) return;
+  router().remove(this);   // no request on it after this
   run_ = false;
-  if (srv_) srv_->stop();
-  if (srvThread_.joinable()) srvThread_.join();
   if (pumpThread_.joinable()) pumpThread_.join();
-  srv_.reset();
   for (int t = 0; t < NT; t++) if (ledState_ >> t & 1) leds_.note(ledCh_, 36 + t, false);   // pads dark
   ledState_ = 0;
   leds_.close();
@@ -206,11 +339,19 @@ void Hub::setSample(int t, Sample* s, const std::string& name, const std::string
 
 void Hub::pump() {
   while (run_) {
+    pumpBank();
     Event e;
     bool changed = false;
     while (eng_.events.pop(e)) {
       std::lock_guard<std::mutex> lk(mu_);
       switch (e.type) {
+        case Event::KIT_GO:
+          if (pendingKit_) {
+            applyKit(*pendingKit_);
+            pendingKit_.reset();
+            changed = true;
+          }
+          break;
         case Event::REC_TRIG:
           if (validP(e.pat) && validT(e.t) && validS(e.s) && !trig(e.pat, e.t, e.s).on) {
             pushUndo("rec", -1, -1);
@@ -335,6 +476,8 @@ void Hub::writeModel(std::string& o, bool forHost) {
   num("iplay", M_.internalPlay);
   num("padSel", M_.padSelect);
   o += "\"bank\":" + jsonStr(bank_) + ",";
+  if (!bankErr_.empty()) o += "\"bankErr\":" + jsonStr(bankErr_) + ",";
+  if (pendingKit_) o += "\"bankNext\":" + jsonStr(pendingKit_->bank) + ",";
   o += "\"tracks\":[";
   for (int t = 0; t < NT; t++) {
     const Track& k = M_.trk[t];
@@ -441,7 +584,7 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
 
 std::string Hub::saveState() {
   std::lock_guard<std::mutex> lk(mu_);
-  std::string o = "{\"passo16\":1,";
+  std::string o = "{\"passo16\":1,\"bank\":" + jsonStr(bank_) + ",";
   writeModel(o, true);
   return o + "}";
 }
@@ -495,13 +638,16 @@ bool Hub::loadState(const std::string& json) {
     for (int i = 0; i < NRR; i++) if (rrLoaded[t][i]) setRR(t, i, rrLoaded[t][i], rrNames[t][i], rrPaths[t][i]);
   }
   undo_.clear();
+  pendingKit_.reset();
+  setBankName(j["bank"].str("Interna"));
   publish();
   return true;
 }
 
 std::string Hub::stateJson() {
   std::lock_guard<std::mutex> lk(mu_);
-  std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port_) +
+  std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port()) +
+                  ",\"inst\":" + std::to_string(inst_) + ",\"track\":" + jsonStr(track_) +
                   ",\"build\":\"" __DATE__ " " __TIME__ "\",";   // which build is running (shown in the page)
   writeModel(o, false);
   o += ",\"params\":[";
@@ -1047,19 +1193,25 @@ std::string Hub::indexBank(const std::string& name) {
   return "";
 }
 
-std::string Hub::loadBank(const std::string& name) {
-  pushUndo("bank", 0, 0);
+Hub::Kit::~Kit() {
+  for (auto& sl : slot) {
+    delete sl.s;
+    for (auto* r : sl.rr) delete r;
+  }
+}
+
+// A bank from disk into k: the sounds read, the kit's settings. Nothing of the model or the engine
+// changes here (no lock needed): applyKit puts it in.
+std::string Hub::prepareKit(const std::string& name, Kit& k) {
+  k.bank = name;
   if (name == "Interna") {
+    k.interna = true;
     for (int t = 0; t < NT; t++) {
-      setSample(t, nullptr, "", "");
-      std::memset(M_.trk[t].name, 0, sizeof M_.trk[t].name);
-      std::strncpy(M_.trk[t].name, defaultTrackName(t), sizeof M_.trk[t].name - 1);
-      for (int k = 0; k < NP; k++) M_.trk[t].p[k] = (int16_t)kParams[k].def;
-      M_.trk[t].choke = 0;
-      M_.trk[t].rrMode = 0;
-      clearRR(t);
+      Kit::Slot& sl = k.slot[t];
+      sl.set = true;
+      sl.trackName = defaultTrackName(t);
+      for (int p = 0; p < NP; p++) sl.p[p] = (int16_t)kParams[p].def;
     }
-    bank_ = name;
     return "";
   }
   fs::path dir = fs::u8path(banksDir()) / fs::u8path(safeName(name));
@@ -1073,33 +1225,131 @@ std::string Hub::loadBank(const std::string& name) {
   if (!parseJson(readFile((dir / "banca.json").u8string()), j) || j["slots"].t != J::ARR) return "banca.json non valido";
   int loaded = 0;
   for (size_t i = 0; i < j["slots"].size(); i++) {
-    const J& sl = j["slots"][i];
-    int t = sl["t"].i(-1);
-    std::string file = sl["file"].str();
+    const J& js = j["slots"][i];
+    int t = js["t"].i(-1);
+    std::string file = js["file"].str();
     if (!validT(t) || file.empty()) continue;
     fs::path full = dir / fs::u8path(file);
     if (!insideDir(dir, full)) continue;
-    Sample* s = readWavFile(full.u8string(), nullptr);
-    if (!s) continue;
-    setSample(t, s, stemOf(file), full.u8string());
-    Track& tk = M_.trk[t];
-    std::string nm = sl["name"].str(trackNameFromFile(file));
-    std::memset(tk.name, 0, sizeof tk.name);
-    std::strncpy(tk.name, nm.c_str(), sizeof tk.name - 1);
-    for (int k = 0; k < NP; k++)   // the kit's settings, or the defaults (no leftovers from the old kit)
-      tk.p[k] = (int16_t)clampParam(k, k < (int)sl["p"].size() ? sl["p"][(size_t)k].i(kParams[k].def) : kParams[k].def);
-    tk.choke = (uint8_t)std::max(0, std::min(4, sl["choke"].i(0)));
-    tk.rrMode = (uint8_t)std::max(0, std::min(2, sl["rrMode"].i(0)));
-    clearRR(t);
-    for (size_t i = 0; i < sl["rr"].size() && i < (size_t)NRR; i++) {
-      fs::path rf = dir / fs::u8path(sl["rr"][i].str());
+    Sample* smp = readWavFile(full.u8string(), nullptr);
+    if (!smp) continue;
+    Kit::Slot& sl = k.slot[t];
+    delete sl.s;   // (the same track twice in banca.json: the last one)
+    for (auto*& r : sl.rr) { delete r; r = nullptr; }
+    sl.set = true;
+    sl.s = smp;
+    sl.name = stemOf(file);
+    sl.path = full.u8string();
+    sl.trackName = js["name"].str(trackNameFromFile(file));
+    for (int p = 0; p < NP; p++)   // the kit's settings, or the defaults (no leftovers from the old kit)
+      sl.p[p] = (int16_t)clampParam(p, p < (int)js["p"].size() ? js["p"][(size_t)p].i(kParams[p].def) : kParams[p].def);
+    sl.choke = (uint8_t)std::max(0, std::min(4, js["choke"].i(0)));
+    sl.rrMode = (uint8_t)std::max(0, std::min(2, js["rrMode"].i(0)));
+    for (size_t r = 0; r < js["rr"].size() && r < (size_t)NRR; r++) {
+      fs::path rf = dir / fs::u8path(js["rr"][r].str());
       if (!insideDir(dir, rf)) continue;
-      if (Sample* rs = readWavFile(rf.u8string(), nullptr)) setRR(t, (int)i, rs, stemOf(rf.u8string()), rf.u8string());
+      if (Sample* rs = readWavFile(rf.u8string(), nullptr)) {
+        sl.rr[r] = rs;
+        sl.rrName[r] = stemOf(rf.u8string());
+        sl.rrPath[r] = rf.u8string();
+      }
     }
     loaded++;
   }
   if (!loaded) return "nessun suono caricato dalla banca";
-  bank_ = dir.filename().u8string();
+  k.bank = dir.filename().u8string();
+  return "";
+}
+
+// mu_ held: the prepared kit goes in (one undo step); its sounds now belong to the engine
+void Hub::applyKit(Kit& k) {
+  pushUndo("bank", 0, 0);
+  for (int t = 0; t < NT; t++) {
+    Kit::Slot& sl = k.slot[t];
+    if (!sl.set) continue;   // a track the bank does not name keeps its sound
+    if (sl.s) setSample(t, sl.s, sl.name, sl.path);
+    else setSample(t, nullptr, "", "");
+    sl.s = nullptr;
+    Track& tk = M_.trk[t];
+    std::memset(tk.name, 0, sizeof tk.name);
+    std::strncpy(tk.name, sl.trackName.c_str(), sizeof tk.name - 1);
+    for (int p = 0; p < NP; p++) tk.p[p] = sl.p[p];
+    tk.choke = sl.choke;
+    tk.rrMode = sl.rrMode;
+    clearRR(t);
+    for (int r = 0; r < NRR; r++)
+      if (sl.rr[r]) { setRR(t, r, sl.rr[r], sl.rrName[r], sl.rrPath[r]); sl.rr[r] = nullptr; }
+  }
+  setBankName(k.bank);
+}
+
+namespace {
+std::mutex gBankNamesMu;
+std::vector<std::string> gBankNames;
+double gBankNamesAt = -100;
+}  // namespace
+
+std::vector<std::string> Hub::bankNames() {
+  std::lock_guard<std::mutex> lk(gBankNamesMu);
+  double now = nowSec();
+  if (now - gBankNamesAt < 1.0 && !gBankNames.empty()) return gBankNames;
+  std::vector<std::string> list;
+  std::error_code ec;
+  for (auto& e : fs::directory_iterator(fs::u8path(banksDir()), ec))
+    if (e.is_directory(ec)) list.push_back(e.path().filename().u8string());
+  std::sort(list.begin(), list.end());   // the order of banksJson (the page)
+  list.insert(list.begin(), "Interna");
+  gBankNames = list;
+  gBankNamesAt = now;
+  return list;
+}
+
+void Hub::setBankName(const std::string& name) {
+  bank_ = name;
+  {
+    std::lock_guard<std::mutex> lk(gBankNamesMu);
+    gBankNamesAt = -100;   // a bank saved just now: in the list
+  }
+  auto names = bankNames();
+  int idx = -1;
+  for (size_t i = 0; i < names.size(); i++) if (names[i] == name) { idx = (int)i; break; }
+  bankIdx_.store(idx);
+  bankSeq_.fetch_add(1);
+}
+
+// pump thread: "Banca" from the host. The files are read here, without the lock; the kit goes in
+// on KIT_GO (the last step of the loop), or right away when it's stopped
+void Hub::pumpBank() {
+  uint32_t seq = bankReqSeq_.load();
+  if (seq == bankDone_) return;
+  bankDone_ = seq;
+  int req = bankReq_.load();
+  auto names = bankNames();
+  if (req < 0 || req >= (int)names.size()) return;
+  const std::string name = names[(size_t)req];
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (name == bank_ && !pendingKit_) return;   // already that one
+  }
+  auto k = std::make_unique<Kit>();
+  std::string err = prepareKit(name, *k);
+  std::lock_guard<std::mutex> lk(mu_);
+  if (!err.empty()) { bankErr_ = name + ": " + err; return; }
+  bankErr_.clear();
+  pendingKit_ = std::move(k);
+  Cmd c{Cmd::KIT_ARM};
+  if (eng_.processing() && eng_.rolling.load() && eng_.cmds.push(c)) return;
+  applyKit(*pendingKit_);
+  pendingKit_.reset();
+  publish();
+}
+
+std::string Hub::loadBank(const std::string& name) {
+  Kit k;
+  std::string r = prepareKit(name, k);
+  if (!r.empty()) return r;
+  pendingKit_.reset();   // the page's choice wins over one waiting for the end of the loop
+  applyKit(k);
   return "";
 }
 
@@ -1147,7 +1397,7 @@ std::string Hub::saveBank(const std::string& name, bool overwrite) {
   }
   o += "]}";
   if (!writeFile((dir / "banca.json").u8string(), o.data(), o.size())) return "non riesco a scrivere banca.json";
-  bank_ = nm;
+  setBankName(nm);
   version_++;
   return "";
 }

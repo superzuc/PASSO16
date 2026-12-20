@@ -230,6 +230,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
         retire(old);
         break;
       }
+      case Cmd::KIT_ARM: kitArmed_ = true; break;
       case Cmd::RR:
         if (c.idx >= 0 && c.idx < NRR) { retire(rr_[c.t][c.idx]); rr_[c.t][c.idx] = c.sample; }
         else delete c.sample;
@@ -369,6 +370,11 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
       if (curStep_ >= len) { curStep_ = 0; loop_++; }
       int off = std::max(0, std::min(n - 1, (int)std::floor((t - ppq0) / spp)));
       scheduleStep(curStep_, off, m, midiOut, spp);
+      // a new bank: the hub puts it in during the last step, so the loop starts with it
+      if (kitArmed_ && curStep_ == len - 1) {
+        Event ev{Event::KIT_GO};
+        if (events.push(ev)) kitArmed_ = false;
+      }
       playStep.store(curStep_, std::memory_order_relaxed);
       nextAbs_++;
       if (++curStep_ >= len) {
@@ -380,6 +386,10 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     }
     expectPpq_ = ppq1;
     if (!host) intPpq_ = ppq1;
+  }
+  if (kitArmed_ && !roll) {   // stopped: right away
+    Event ev{Event::KIT_GO};
+    if (events.push(ev)) kitArmed_ = false;
   }
   wasRolling_ = roll;
   rolling.store(roll, std::memory_order_relaxed);

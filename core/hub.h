@@ -1,5 +1,7 @@
-// The hub: owns the Model, serves the control page (http://<pc>:8092/) and turns the page's
-// commands into Model changes, published to the engine. One hub per plug-in instance.
+// The hub: owns the Model and turns the page's commands into Model changes, published to the
+// engine. One hub per plug-in instance. The page is served by one web server shared by every
+// PASSO-16 in the process (http://<pc>:8092/): each instance has its number, /1/, /2/, /3/...
+// ("/" = the first one), so each track's PASSO-16 has its own page.
 #pragma once
 #include <atomic>
 #include <deque>
@@ -23,9 +25,12 @@ class Hub {
  public:
   explicit Hub(Engine& e);
   ~Hub();
-  bool start(int firstPort = 8092);   // tries firstPort..firstPort+9
+  bool start(int firstPort = 8092);   // the shared server tries firstPort..firstPort+9
   void stop();
-  int port() const { return port_; }
+  int port() const;                  // of the shared server
+  int instance() const { return inst_; }   // 1, 2, 3...: its page is /<n>/
+  void setTrackName(const std::string& n) { std::lock_guard<std::mutex> lk(mu_); track_ = n; }
+  std::string trackName() { std::lock_guard<std::mutex> lk(mu_); return track_; }
   void setSampleRate(double sr) { sr_ = sr; }
 
   // the whole project for the host (saved with the REAPER / Ableton project)
@@ -46,6 +51,14 @@ class Hub {
   std::string banksJson();
   std::string libraryJson();
   std::string importBankFile(const std::string& bank, const std::string& file, const std::string& wav);
+  // The banks in the order of the "Banca" parameter: 0 = Interna, then the folders A..Z (as the
+  // page lists them). Cached for a second (the controller formats the parameter with it).
+  static std::vector<std::string> bankNames();
+  // "Banca" from the host (the GL-8 bridge in REAPER, automation): any thread, no file work
+  // here. The pump thread loads it and it goes in at the end of the loop (right away if stopped).
+  void requestBank(int index) { bankReq_.store(index); bankReqSeq_.fetch_add(1); }
+  int bankIndex() const { return bankIdx_.load(); }      // the bank in use, as "Banca" index
+  uint32_t bankSeq() const { return bankSeq_.load(); }   // bumps when it changes
   std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
 
  private:
@@ -53,6 +66,25 @@ class Hub {
   void pushUndo(const std::string& key, int t, int s);
   void pump();
   void updateLeds();               // pump thread
+  // banks: a bank read from disk, ready to go in (Sample* owned until applied)
+  struct Kit {
+    std::string bank;            // its name
+    bool interna = false;
+    struct Slot {
+      bool set = false;
+      Sample* s = nullptr;
+      std::string name, path, trackName;
+      int16_t p[NP];
+      uint8_t choke = 0, rrMode = 0;
+      Sample* rr[NRR] = {};
+      std::string rrName[NRR], rrPath[NRR];
+    } slot[NT];
+    ~Kit();
+  };
+  std::string prepareKit(const std::string& name, Kit& k);   // no lock: files only
+  void applyKit(Kit& k);                                      // mu_ held
+  void setBankName(const std::string& name);                  // mu_ held: bank_ + index for the host
+  void pumpBank();                                            // pump thread: a "Banca" request
   // banks (mu_ held)
   std::string loadBank(const std::string& name);
   std::string saveBank(const std::string& name, bool overwrite);
@@ -80,6 +112,12 @@ class Hub {
   std::string name_[NT], path_[NT];
   std::string rrName_[NT][NRR], rrPath_[NT][NRR];   // round-robin alternatives (empty name = free)
   std::string bank_ = "Interna";   // last bank loaded or saved (shown in the page)
+  std::atomic<int> bankReq_{-1}, bankIdx_{0};
+  std::atomic<uint32_t> bankReqSeq_{0};
+  uint32_t bankDone_ = 0;          // pump thread: the last request handled
+  std::string bankErr_;            // mu_: why the last "Banca" did not load
+  std::atomic<uint32_t> bankSeq_{0};
+  std::unique_ptr<Kit> pendingKit_;   // mu_: waiting for KIT_GO
   const Sample* view_[NT];           // what each track plays (for the waveform); freed only by the engine's FREE
   uint32_t version_ = 1;
   double sr_ = 48000;
@@ -97,10 +135,10 @@ class Hub {
   double ledRetry_ = 0;
   std::string ledStatus_;            // mu_
 
-  std::unique_ptr<httplib::Server> srv_;
-  std::thread srvThread_, pumpThread_;
+  std::thread pumpThread_;
   std::atomic<bool> run_{false};
-  int port_ = 0;
+  int inst_ = 0;
+  std::string track_;                // the host's track name (shown in the page)
 };
 
 }  // namespace passo

@@ -25,7 +25,10 @@ Con la DAW aperta e PASSO-16 su una traccia apri **`http://127.0.0.1:8092/`** ne
 (o `http://<ip-del-pc>:8092/` dal telefono / iPad sulla stessa rete). Il parametro
 **Apri pannello** del plugin (portalo su *Apri*) la apre da solo.
 La prima volta Windows chiede se la DAW può usare la rete: rispondi sì (rete privata).
-Con più PASSO-16 nello stesso progetto il secondo usa la porta 8093, e così via.
+Con più PASSO-16 nello stesso progetto (uno per traccia) la porta è sempre la stessa e ognuno ha il suo
+numero: `http://<ip>:8092/1/`, `/2/`, `/3/`… (`/` è il primo). In alto nella pagina ci sono i link agli
+altri, con il nome della loro traccia; *Apri pannello* apre quello giusto. Il numero va al primo
+libero, nell'ordine in cui i plugin si aprono (in un progetto riaperto: l'ordine delle tracce).
 
 ## Installazione
 
@@ -73,6 +76,12 @@ suona il cambio parte a fine giro.
 Il pattern si cambia anche dalla DAW: il parametro **Pattern** (P1…P8, automatizzabile) o un MIDI
 **Program Change** 0…7 sulla traccia. Anche qui, mentre suona, il cambio parte a fine giro. È quello
 che usa il looper GL-8 in REAPER (riga della drum machine nella scaletta → Pattern, e il pannello Suoni).
+
+Anche la **banca** si cambia dalla DAW: il parametro **Banca** (0 = Interna, poi le cartelle di
+`Documenti/PASSO-16/banche` in ordine alfabetico, come nel pannello; in REAPER il valore mostra il nome).
+PASSO-16 legge la banca in sottofondo e la mette alla fine del giro (subito se è fermo), quindi il
+giro dopo suona già con i suoni nuovi. Quando cambi banca dal pannello il parametro si aggiorna da solo.
+È quello che usa GL-8 in REAPER: pannello Suoni → *Banca*, e nella scaletta la riga della macchina → *Banca*.
 
 Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI classico di Windows
 una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep

@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 #include "../core/hub.h"
+#include "httplib.h"
 using namespace passo;
 #ifndef PASSO_REAL_PAGE
 namespace passo { const std::string& builtinPage() { static std::string s = "<html></html>"; return s; } }
@@ -150,6 +151,56 @@ int main() {
     run(e, tr, 1);
     CHECK(e.sampleFrames[2] == 1300);
     CHECK(h.command("{\"c\":\"libLoad\",\"t\":2,\"path\":\"../../etc/passwd.wav\"}").find("false") != std::string::npos);
+
+    // "Banca" from the host (the GL-8 bridge in REAPER): by index, 0 = Interna, then A..Z
+    auto banks = Hub::bankNames();
+    int iMia = -1, iProva = -1;
+    for (size_t k = 0; k < banks.size(); k++) { if (banks[k] == "Mia") iMia = (int)k; if (banks[k] == "Prova Kit") iProva = (int)k; }
+    CHECK(banks.size() >= 3 && banks[0] == "Interna" && iMia > 0 && iProva > iMia);
+    CHECK(h.bankIndex() == iMia);
+    auto waitPump = [&] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); };
+    // stopped: right away
+    uint32_t seq0 = h.bankSeq();
+    tr.playing = false; run(e, tr, 1);
+    h.requestBank(0); waitPump(); run(e, tr, 1); waitPump(); run(e, tr, 1);
+    CHECK(e.sampleFrames[0] == builtinSample(0)->frames() && h.bankIndex() == 0 && h.bankSeq() != seq0);
+    // playing: loaded ahead, in on the last step of the loop (before the loop starts again)
+    h.command("{\"c\":\"pattern\",\"v\":0}"); run(e, tr, 1);
+    CHECK(e.models.front().pat[0].len == 16);
+    tr.playing = true; tr.ppq = 0; run(e, tr, 1);
+    while (tr.ppq < 0.5) run(e, tr, 1);
+    h.requestBank(iProva); waitPump(); run(e, tr, 1);
+    CHECK(h.stateJson().find("\"bankNext\":\"Prova Kit\"") != std::string::npos);
+    while (tr.ppq < 3.6) run(e, tr, 1);
+    waitPump(); run(e, tr, 1);
+    CHECK(e.sampleFrames[0] == builtinSample(0)->frames() && h.bankIndex() == 0);   // not yet: the loop goes on with the old one
+    while (tr.ppq < 3.78) run(e, tr, 1);   // the last step (3.75) has started
+    waitPump(); run(e, tr, 1);
+    CHECK(tr.ppq < 4.0);
+    CHECK(e.sampleFrames[0] == 1100 && h.bankIndex() == iProva);   // in before the loop starts again
+    CHECK(std::string(e.models.front().trk[0].name) == "KICK 1 A1");
+    CHECK(h.stateJson().find("bankNext") == std::string::npos);
+    // the same one again: nothing; an index past the list: nothing
+    seq0 = h.bankSeq();
+    h.requestBank(iProva); h.requestBank(999); waitPump(); run(e, tr, 1);
+    CHECK(h.bankSeq() == seq0);
+    // two requests before the end of the loop: the last one wins
+    while (tr.ppq < 4.5) run(e, tr, 1);
+    h.requestBank(0); waitPump(); h.requestBank(iMia); waitPump(); run(e, tr, 1);
+    while (tr.ppq < 7.85) run(e, tr, 1);
+    waitPump(); run(e, tr, 1);
+    CHECK(h.bankIndex() == iMia && e.sampleFrames[0] == 1100 && e.models.front().trk[0].p[P_TUNE] == 5);
+    // the stop with a bank waiting: it goes in right away
+    h.requestBank(iProva); waitPump(); run(e, tr, 1);
+    tr.playing = false; run(e, tr, 1); waitPump(); run(e, tr, 1);
+    CHECK(h.bankIndex() == iProva && e.models.front().trk[0].p[P_TUNE] == 0);
+    // the bank in use is saved with the project
+    std::string st = h.saveState();
+    CHECK(st.find("\"bank\":\"Prova Kit\"") != std::string::npos);
+    h.command("{\"c\":\"bank\",\"name\":\"Interna\"}");
+    CHECK(h.bankIndex() == 0);
+    CHECK(h.loadState(st) && h.bankIndex() == iProva);
+    tr.ppq = 0;
   }
   // choke group: closed hat (track 4) cuts the open hat (track 5); round-robin; saturation param
   {
@@ -271,6 +322,39 @@ int main() {
     CHECK(h.pollJson().find("\"inPk\":") != std::string::npos);
   }
   std::printf("poll %s\n", h.pollJson().c_str());
+
+  // two PASSO-16 (two tracks): one server, each its own page and API (/1/, /2/; "/" = the first)
+  {
+    auto ep2 = std::make_unique<Engine>(); ep2->prepare(48000, 256);
+    auto hp2 = std::make_unique<Hub>(*ep2); Hub& h2 = *hp2; h2.setSampleRate(48000);
+    CHECK(h2.start(18092) && h2.port() == h.port());
+    CHECK(h.instance() == 1 && h2.instance() == 2);
+    h.setTrackName("Drum PASSO"); h2.setTrackName("Percussioni");
+    httplib::Client cli("127.0.0.1", h.port());
+    auto get = [&](const std::string& p) { auto r = cli.Get(p.c_str()); return r ? std::to_string(r->status) + " " + r->body : std::string("none"); };
+    CHECK(get("/api/state").find("\"inst\":1") != std::string::npos);
+    CHECK(get("/1/api/state").find("\"track\":\"Drum PASSO\"") != std::string::npos);
+    CHECK(get("/2/api/state").find("\"inst\":2") != std::string::npos && get("/2/api/state").find("Percussioni") != std::string::npos);
+    CHECK(get("/3/api/state").rfind("404", 0) == 0);
+    CHECK(get("/2/").rfind("200", 0) == 0 && get("/2").rfind("200", 0) == 0 && get("/").rfind("200", 0) == 0);
+    CHECK(get("/7/").rfind("404", 0) == 0);
+    std::string list = get("/api/instances");
+    CHECK(list.find("{\"n\":1,\"track\":\"Drum PASSO\"}") != std::string::npos && list.find("{\"n\":2,\"track\":\"Percussioni\"}") != std::string::npos);
+    // a command on /2 changes only the second one
+    int before1 = e.models.front().pat[0].tr[9][9].on;
+    auto r = cli.Post("/2/api/cmd", "{\"c\":\"toggle\",\"p\":0,\"t\":9,\"s\":9}", "application/json");
+    CHECK(r && r->body.find("true") != std::string::npos);
+    Transport tr2; tr2.sampleRate = 48000; tr2.tempo = 120; tr2.ppqValid = true;
+    run(*ep2, tr2, 1); run(e, tr, 1);
+    CHECK(ep2->models.front().pat[0].tr[9][9].on != 0 && e.models.front().pat[0].tr[9][9].on == before1);
+    // the second goes away: /2 is gone, the first still answers; a new one takes the free number 2
+    h2.stop();
+    CHECK(get("/2/api/state").rfind("404", 0) == 0 && get("/1/api/state").rfind("200", 0) == 0);
+    auto ep3 = std::make_unique<Engine>(); ep3->prepare(48000, 256);
+    auto hp3 = std::make_unique<Hub>(*ep3);
+    CHECK(hp3->start(18092) && hp3->instance() == 2);
+    hp3->stop();
+  }
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);
   std::fflush(stdout);

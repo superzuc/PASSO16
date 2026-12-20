@@ -27,6 +27,9 @@ select,input[type=number],input[type=text]{background:var(--key);border:1px soli
 input[type=range]{accent-color:var(--acc);width:110px}
 .mono,output{font-family:"IBM Plex Mono",monospace;font-size:13px}
 .wrap{max-width:1500px;margin:0 auto;padding:14px max(2vw,12px) 40px}
+#insts{display:flex;gap:6px;flex-wrap:wrap}
+#insts a{color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:13px}
+#insts a.on{background:var(--acc);border-color:transparent;color:#fff}
 .bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
 .brand{display:flex;flex-direction:column;margin-right:8px}.brand b{font-size:26px;line-height:1;letter-spacing:-.02em}.brand span{font-size:13px;color:var(--mute)}
 .fld{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
@@ -139,6 +142,7 @@ dialog.wide{width:min(1180px,96vw)}
 <div class="wrap">
 <header class="bar">
   <div class="brand"><b>PASSO-16</b><span id="conn">collegamento al plugin…</span></div>
+  <nav id="insts" aria-label="PASSO-16 delle altre tracce"></nav>
   <button id="play" title="Spazio: suona anche con la DAW ferma"><svg width="14" height="14" viewBox="0 0 14 14"><path id="pico" d="M2 1l11 6-11 6z" fill="currentColor"/></svg><span>Play</span></button>
   <span class="fld">Tempo <b id="tempo" class="mono">120.00</b> <span id="clock" class="mono"></span></span>
   <label class="fld">Swing <input id="swing" type="range" min="50" max="75"><output id="swo"></output></label>
@@ -314,7 +318,15 @@ const pat=()=>S.pats[pi()];
 function status(m){$('#status').textContent=m||''}
 
 /* ---------- API ---------- */
-async function api(path,opt){const r=await fetch(path,opt);if(!r.ok)throw new Error(r.status);return r.json()}
+// every PASSO-16 (one per track) has its page: /1/, /2/... ("/" = the first)
+const INST=(location.pathname.match(/^\/(\d+)/)||[])[1]||'';
+const BASE=INST?'/'+INST:'';
+async function api(path,opt){const r=await fetch(BASE+path,opt);if(!r.ok)throw new Error(r.status);return r.json()}
+const connText=()=>'plugin collegato'+(S&&S.track?' · '+S.track:'')+(S&&S.inst?' · n. '+S.inst:'')+' · porta '+(S?S.port:'')+(S&&S.build?' · build '+S.build:'');
+let instKey='';
+async function loadInsts(){try{const r=await fetch('/api/instances');if(!r.ok)return;const l=(await r.json()).list||[];
+  const cur=S?S.inst:0,key=JSON.stringify(l)+cur;if(key===instKey)return;instKey=key;
+  const nav=$('#insts');nav.innerHTML=l.length<2?'':l.map(x=>`<a href="/${x.n}/" class="inst${x.n===cur?' on':''}"${x.n===cur?' aria-current="page"':''}>${x.n}${x.track?' · '+x.track.replace(/[<&>"]/g,''):''}</a>`).join('')}catch(e){}}
 const sendQ=[];let sending=false;
 // every local change bumps editSeq: a state fetched before it is stale and must not overwrite the page
 let editSeq=0,lastEdit=0;
@@ -326,8 +338,8 @@ let throttle={};
 function cmdThrottled(key,o){const t=throttle[key];if(t){t.o=o;return}throttle[key]={o};cmd(o);setTimeout(()=>{const x=throttle[key];delete throttle[key];if(x.o!==o)cmd(x.o)},35)}
 async function loadState(){const seq=editSeq;try{const s=await api('/api/state');setOnline(true);
   if(S&&(seq!==editSeq||busy())){lastV=-1;return}   // you changed something meanwhile: fetch again later
-  S=s;PR=S.params;CONDS=S.conds;st=S.selT;ss=S.selS;if(S.build)$('#conn').textContent='plugin collegato · porta '+S.port+' · build '+S.build;renderAll()}catch(e){setOnline(false)}}
-function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?'plugin collegato · porta '+(S?S.port:'')+(S&&S.build?' · build '+S.build:''):'plugin non raggiungibile';
+  S=s;PR=S.params;CONDS=S.conds;st=S.selT;ss=S.selS;if(S.build)$('#conn').textContent=connText();document.title='PASSO-16'+(S.inst>1||INST?' '+S.inst:'')+(S.track?' · '+S.track:'');loadInsts();renderAll()}catch(e){setOnline(false)}}
+function setOnline(v){if(v===online)return;online=v;$('#conn').textContent=v?connText():'plugin non raggiungibile';
   if(!v)status('Apri REAPER o Ableton con PASSO-16 su una traccia: questa pagina si ricollega da sola')}
 let lastV=0,fetchingState=false;
 async function doPoll(){
@@ -709,6 +721,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawWave);
 
 loadBanks();
 loadState().then(()=>{if(S){st=S.selT;renderAll()}doPoll()});
+setInterval(loadInsts,3000);   // a PASSO-16 added on another track: its link shows up
 }
 </script>
 </body>

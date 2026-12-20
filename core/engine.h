@@ -34,7 +34,7 @@ struct MidiOut {
 
 // hub -> audio
 struct Cmd {
-  enum Type { HIT, SAMPLE, REC_START, REC_STOP, RR } type;
+  enum Type { HIT, SAMPLE, REC_START, REC_STOP, RR, KIT_ARM } type;   // KIT_ARM: a bank is ready, say when (KIT_GO)
   int t = 0;
   int idx = 0;                   // RR: which alternative sound (0..NRR-1); sample null = empty
   float vel = 1;
@@ -50,7 +50,8 @@ struct Cmd {
 
 // audio -> hub
 struct Event {
-  enum Type { REC_TRIG, CC_PARAM, FREE_SAMPLE, REC_DONE, PAD_SELECT, PAD_MUTE, PAD_SOLO, PAD_FOLLOW } type;
+  enum Type { REC_TRIG, CC_PARAM, FREE_SAMPLE, REC_DONE, PAD_SELECT, PAD_MUTE, PAD_SOLO, PAD_FOLLOW, KIT_GO } type;
+  // KIT_GO: put the prepared bank in now (the last step of the loop has just started, or it's stopped)
   int t = 0, s = 0, k = 0, v = 0, pat = 0;
   Sample* sample = nullptr;      // FREE_SAMPLE
   float* recL = nullptr;         // REC_DONE (v = frames)
@@ -131,6 +132,7 @@ class Engine {
   int rrPos_[NT] = {};
   void retire(const Sample* s) { if (s && !s->builtin) retired_.push_back(const_cast<Sample*>(s)); }
   std::vector<Sample*> retired_;   // replaced samples waiting for their voices to end
+  bool kitArmed_ = false;          // a bank waits for the end of the loop (KIT_ARM -> KIT_GO)
   std::vector<Hit> hitsBlock_;
   std::vector<float> busL_, busR_, dlyL_, dlyR_, rvbL_, rvbR_;
   Delay delay_;
