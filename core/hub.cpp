@@ -33,7 +33,6 @@ double nowSec() {
 }
 bool validT(int t) { return t >= 0 && t < NT; }
 bool validS(int s) { return s >= 0 && s < MAXS; }
-bool validP(int p) { return p >= 0 && p < NPAT; }
 std::string readFile(const std::string& utf8path) {
   std::ifstream f(fs::u8path(utf8path), std::ios::binary);
   if (!f) return {};
@@ -211,7 +210,7 @@ void Router::serve(int firstPort) {
   };
   s.Get(R"(/(\d+)/?)", page);
   s.Get("/", page);
-  get("/api/state", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.stateJson()); });
+  get("/api/state", [](Hub& h, const httplib::Request& q, httplib::Response& r) { jsonOut(r, h.stateJson(q.has_param("full"))); });
   get("/api/poll", [](Hub& h, const httplib::Request&, httplib::Response& r) { jsonOut(r, h.pollJson()); });
   get("/api/instances", [](Hub&, const httplib::Request&, httplib::Response& r) {
     jsonOut(r, "{\"list\":" + router().listJson() + "}");
@@ -312,6 +311,49 @@ void Hub::publish() {
   version_++;
   eng_.models.back() = M_;
   eng_.models.publish();
+  std::lock_guard<std::mutex> lk(namesMu_);
+  patNames_.resize((size_t)M_.npat);
+  for (int p = 0; p < M_.npat; p++) patNames_[(size_t)p] = patternLabel(p, M_.pat[p].name);
+}
+
+std::vector<std::string> Hub::patternNames(int inst) {
+  Lease l(inst);
+  if (!l.h) return {};
+  std::lock_guard<std::mutex> lk(l.h->namesMu_);
+  return l.h->patNames_;
+}
+
+void Hub::takeSnapshot(const Model& m, Snapshot& s) {
+  s.head = m;
+  s.pats.resize((size_t)m.npat);
+  for (int p = 0; p < m.npat; p++) {
+    auto& d = s.pats[(size_t)p];
+    d.len = m.pat[p].len;
+    std::memcpy(d.name, m.pat[p].name, sizeof d.name);
+    d.tr.clear();
+    for (int t = 0; t < NT; t++)
+      for (int k = 0; k < MAXS; k++)
+        if (m.pat[p].tr[t][k].on) d.tr.push_back({(uint16_t)(t * MAXS + k), m.pat[p].tr[t][k]});
+  }
+}
+
+void Hub::putSnapshot(const Snapshot& s, Model& m) {
+  static_cast<ModelHead&>(m) = s.head;
+  for (int p = 0; p < m.npat; p++) {
+    const auto& d = s.pats[(size_t)p];
+    m.pat[p] = Pattern();
+    m.pat[p].len = d.len;
+    std::memcpy(m.pat[p].name, d.name, sizeof d.name);
+    for (auto& g : d.tr) m.pat[p].tr[g.first / MAXS][g.first % MAXS] = g.second;
+  }
+}
+
+void Hub::patternsChanged() {
+  if (M_.reqPattern >= M_.npat) M_.reqPattern = M_.npat - 1;
+  if (!eng_.processing()) {   // the engine does it by itself when it runs
+    if (eng_.curPattern.load() >= M_.npat) eng_.curPattern.store(M_.npat - 1);
+    if (eng_.queuedPattern.load() >= M_.npat) eng_.queuedPattern.store(-1);
+  }
 }
 
 // one undo step per gesture: the same command on the same target within a second is one step
@@ -321,7 +363,8 @@ void Hub::pushUndo(const std::string& key, int t, int s) {
   if (k == undoKey_ && now - undoAt_ < 1.0) { undoAt_ = now; return; }
   undoKey_ = k;
   undoAt_ = now;
-  undo_.push_back(std::make_unique<Model>(M_));
+  undo_.push_back(std::make_unique<Snapshot>());
+  takeSnapshot(M_, *undo_.back());
   if (undo_.size() > 60) undo_.pop_front();
 }
 
@@ -464,7 +507,7 @@ void Hub::updateLeds() {
   }
 }
 
-void Hub::writeModel(std::string& o, bool forHost) {
+void Hub::writeModel(std::string& o, bool forHost, bool allSteps) {
   char b[64];
   auto num = [&](const char* k, double v) { std::snprintf(b, sizeof b, "\"%s\":%g,", k, v); o += b; };
   num("swing", M_.swing);
@@ -505,9 +548,20 @@ void Hub::writeModel(std::string& o, bool forHost) {
     o += '}';
   }
   o += "],\"pats\":[";
-  for (int p = 0; p < NPAT; p++) {
+  // the page only draws one pattern: the steps of the others stay here (they can be many), with
+  // just how many they are; it asks again when the pattern changes
+  const int now = eng_.curPattern.load(), next = eng_.queuedPattern.load();
+  for (int p = 0; p < M_.npat; p++) {
     if (p) o += ',';
-    o += "{\"len\":" + std::to_string(M_.pat[p].len) + ",\"trigs\":[";
+    o += "{\"len\":" + std::to_string(M_.pat[p].len);
+    if (M_.pat[p].name[0]) o += ",\"name\":" + jsonStr(M_.pat[p].name);
+    if (!allSteps && p != now && p != next && p != M_.reqPattern) {
+      int n = 0;
+      for (auto& row : M_.pat[p].tr) for (auto& g : row) n += g.on ? 1 : 0;
+      o += ",\"n\":" + std::to_string(n) + "}";
+      continue;
+    }
+    o += ",\"trigs\":[";
     bool first = true;
     for (int t = 0; t < NT; t++)
       for (int s = 0; s < MAXS; s++) {
@@ -558,9 +612,11 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
     if (names) names[t] = k["sample"].str("Interno");
     if (paths) paths[t] = k["path"].str("");
   }
-  for (int p = 0; p < NPAT && p < (int)j["pats"].size(); p++) {
+  m.npat = std::max(NPAT0, std::min(NPAT, (int)j["pats"].size()));
+  for (int p = 0; p < m.npat && p < (int)j["pats"].size(); p++) {
     const J& P = j["pats"][p];
     int len = P["len"].i(16);
+    copyName(m.pat[p].name, sizeof m.pat[p].name, P["name"].str());
     m.pat[p].len = len == 32 || len == 48 || len == 64 ? len : 16;
     for (size_t i = 0; i < P["trigs"].size(); i++) {
       const J& g = P["trigs"][i];
@@ -585,7 +641,7 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
 std::string Hub::saveState() {
   std::lock_guard<std::mutex> lk(mu_);
   std::string o = "{\"passo16\":1,\"bank\":" + jsonStr(bank_) + ",";
-  writeModel(o, true);
+  writeModel(o, true, true);
   return o + "}";
 }
 
@@ -640,16 +696,17 @@ bool Hub::loadState(const std::string& json) {
   undo_.clear();
   pendingKit_.reset();
   setBankName(j["bank"].str("Interna"));
+  patternsChanged();
   publish();
   return true;
 }
 
-std::string Hub::stateJson() {
+std::string Hub::stateJson(bool full) {
   std::lock_guard<std::mutex> lk(mu_);
   std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port()) +
                   ",\"inst\":" + std::to_string(inst_) + ",\"track\":" + jsonStr(track_) +
                   ",\"build\":\"" __DATE__ " " __TIME__ "\",";   // which build is running (shown in the page)
-  writeModel(o, false);
+  writeModel(o, false, full);
   o += ",\"params\":[";
   for (int k = 0; k < NP; k++) {
     char b[160];
@@ -782,12 +839,52 @@ std::string Hub::command(const std::string& body) {
     return ok();
   }
   if (c == "copy" && validP(p)) { clip_ = std::make_unique<Pattern>(M_.pat[p]); version_++; pub = false; return ok(); }
-  if (c == "paste" && validP(p) && clip_) { pushUndo(c, p, 0); M_.pat[p] = *clip_; return ok(); }
+  if (c == "paste" && validP(p) && clip_) {   // the steps and the length; the name stays
+    pushUndo(c, p, 0);
+    std::string nm = M_.pat[p].name;
+    M_.pat[p] = *clip_;
+    copyName(M_.pat[p].name, sizeof M_.pat[p].name, nm);
+    return ok();
+  }
+  // a new pattern at the end: empty, or a copy of pattern "from"; then it goes there (at the end
+  // of the loop while playing). The numbers never move: the scaletta of GL-8 calls them by number.
+  if (c == "patNew") {
+    if (M_.npat >= NPAT) return bad("massimo 128 pattern");
+    const int from = j["from"].i(-1), now = eng_.curPattern.load();
+    pushUndo(c, M_.npat, 0);
+    const int n = M_.npat++;
+    if (validP(from) && from != n) M_.pat[n] = M_.pat[from];
+    else {
+      M_.pat[n] = Pattern();
+      if (validP(now)) M_.pat[n].len = M_.pat[now].len;
+    }
+    copyName(M_.pat[n].name, sizeof M_.pat[n].name, j["v"].str());
+    M_.selS = -1;
+    M_.reqPattern = n;
+    M_.reqSeq++;
+    if (!eng_.processing()) { eng_.curPattern.store(n); eng_.queuedPattern.store(-1); }
+    return ok();
+  }
+  if (c == "patName" && validP(p)) {
+    pushUndo(c, p, 0);
+    copyName(M_.pat[p].name, sizeof M_.pat[p].name, j["v"].str());
+    return ok();
+  }
+  if (c == "patDel") {   // only the last one, and never the first 8
+    if (M_.npat <= NPAT0 || p != M_.npat - 1) return bad("si può eliminare solo l'ultimo pattern, dal P9 in su");
+    pushUndo(c, p, 0);
+    M_.npat--;
+    M_.selS = -1;
+    patternsChanged();
+    return ok();
+  }
   if (c == "clearPat" && validP(p)) {
     pushUndo(c, p, 0);
     int len = M_.pat[p].len;
+    std::string nm = M_.pat[p].name;
     M_.pat[p] = Pattern();
     M_.pat[p].len = len;
+    copyName(M_.pat[p].name, sizeof M_.pat[p].name, nm);
     M_.selS = -1;
     return ok();
   }
@@ -826,10 +923,11 @@ std::string Hub::command(const std::string& body) {
     if (undo_.empty()) return bad("niente da annullare");
     uint32_t seq = M_.reqSeq;
     int rp = M_.reqPattern, st = M_.selT;
-    M_ = *undo_.back();
+    putSnapshot(*undo_.back(), M_);
     undo_.pop_back();
     M_.reqSeq = seq; M_.reqPattern = rp; M_.selT = st; M_.selS = -1;
     undoKey_.clear();
+    patternsChanged();
     return ok();
   }
   if (c == "demo") {
@@ -839,6 +937,7 @@ std::string Hub::command(const std::string& body) {
     M_.reqSeq = seq + 1;
     M_.reqPattern = 0;
     for (int i = 0; i < NT; i++) if (view_[i] != builtinSample(i)) setSample(i, nullptr, "", "");
+    patternsChanged();
     return ok();
   }
   // Euclidean rhythm: k hits spread as evenly as possible over the pattern's steps, rotated by r.
@@ -932,6 +1031,7 @@ std::string Hub::command(const std::string& body) {
     M_ = *m;
     M_.reqSeq = seq + 1;
     M_.reqPattern = 0;
+    patternsChanged();
     return ok();
   }
   return bad("comando sconosciuto");

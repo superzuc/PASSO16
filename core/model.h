@@ -11,7 +11,8 @@ constexpr int NT = 16;     // tracks
 constexpr int MAXS = 64;   // steps per pattern
 constexpr int NP = 17;     // parameters per track: the 16 encoders of the BeatStep (CC 20..35) + saturation (CC 36)
 constexpr int NRR = 8;     // round-robin: alternative sounds per track
-constexpr int NPAT = 8;    // patterns
+constexpr int NPAT = 128;  // most patterns in a project (a MIDI Program Change reaches 0..127)
+constexpr int NPAT0 = 8;   // the ones a project always has; the others are made from the page
 
 enum Param {
   P_TUNE, P_START, P_LEN, P_SLICES, P_SLICE, P_REV, P_LEVEL, P_PAN,
@@ -44,6 +45,7 @@ struct Trig {
 
 struct Pattern {
   int len = 16;
+  char name[32] = {};        // UTF-8, empty = just "P<n>"
   Trig tr[NT][MAXS];
 };
 
@@ -57,9 +59,10 @@ struct Track {
   uint8_t rrMode = 0;      // round-robin: 0 off, 1 cycle, 2 random (the sounds are in the engine)
 };
 
-struct Model {
-  Pattern pat[NPAT];
+// everything but the patterns
+struct ModelHead {
   Track trk[NT];
+  int npat = NPAT0;        // patterns in use: pat[0..npat)
   int swing = 54;          // 50..75 %
   int vol = 80;            // 0..100
   int selT = 0, selS = -1; // what the BeatStep encoders edit: the track, or one step of it (p-lock)
@@ -68,6 +71,24 @@ struct Model {
   uint8_t fill = 0, recLive = 0, internalPlay = 0;
   uint8_t padSelect = 1;   // playing a pad also selects its track (the encoders follow)
 };
+
+struct Model : ModelHead {
+  Pattern pat[NPAT];
+  Model() = default;
+  // only the patterns in use are copied (all 128 are 3.7 MB, and this happens at every edit)
+  Model(const Model& o) : ModelHead(o) { for (int p = 0; p < npat; p++) pat[p] = o.pat[p]; }
+  Model& operator=(const Model& o) {
+    if (this == &o) return *this;
+    ModelHead::operator=(o);
+    for (int p = 0; p < npat; p++) pat[p] = o.pat[p];
+    return *this;
+  }
+};
+
+// a text into a fixed buffer, never cutting a UTF-8 character in half
+void copyName(char* dst, size_t cap, const std::string& src);
+// "P9" or "P9 · Strofa"
+std::string patternLabel(int p, const std::string& name);
 
 void defaultModel(Model& m);
 const char* defaultTrackName(int t);

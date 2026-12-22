@@ -37,10 +37,24 @@ static const char* kNames[NT] = {"KICK",   "SNARE", "CLAP", "HH CHIUSO", "HH APE
 
 const char* defaultTrackName(int t) { return kNames[t & (NT - 1)]; }
 
-// in place: a temporary Model (180 KB) would not fit on a 1 MB Windows thread stack
+void copyName(char* dst, size_t cap, const std::string& src) {
+  size_t n = std::min(src.size(), cap - 1);
+  while (n > 0 && n < src.size() && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+  std::memset(dst, 0, cap);
+  std::memcpy(dst, src.data(), n);
+}
+
+std::string patternLabel(int p, const std::string& name) {
+  std::string s = "P" + std::to_string(p + 1);
+  return name.empty() ? s : s + " \xC2\xB7 " + name;
+}
+
+// in place: a temporary Model (3.7 MB) would not fit on a 1 MB Windows thread stack
 void defaultModel(Model& m) {
+  m.npat = NPAT0;
   for (auto& P : m.pat) {
     P.len = 16;
+    std::memset(P.name, 0, sizeof P.name);
     for (auto& row : P.tr) for (auto& g : row) g = Trig();
   }
   m.swing = 54; m.vol = 80; m.selT = 0; m.selS = -1;

@@ -273,10 +273,14 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     i++;
   }
 
+  // a pattern taken away (Elimina, undo, another project)
+  if (cur_ >= m.npat) cur_ = m.npat - 1;
+  if (queued_ >= m.npat) queued_ = -1;
+
   // pattern asked by the page
   if (m.reqSeq != seenReq_) {
     seenReq_ = m.reqSeq;
-    int r = std::max(0, std::min(NPAT - 1, m.reqPattern));
+    int r = std::max(0, std::min(m.npat - 1, m.reqPattern));
     if (wasRolling_) queued_ = r == cur_ ? -1 : r;
     else { cur_ = r; queued_ = -1; }
   }
@@ -318,13 +322,15 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     } else if (type == 0xC0) {
       // pattern from the host ("Pattern" parameter / Program Change): straight to that one, while
       // playing at the end of the loop. The knob zone is forgotten, so the knob works again after
-      int r = std::max(0, std::min(NPAT - 1, (int)e.d1));
+      // (a pattern that does not exist: ignored)
+      int r = e.d1;
+      if (r >= m.npat) continue;
       patZone_ = -1;
       if (roll) queued_ = r == cur_ ? -1 : r;
       else { cur_ = r; queued_ = -1; }
     } else if (type == 0xB0 && e.d1 == 7) {
-      // big knob: 8 zones = 8 patterns; while playing the change waits for the end of the loop
-      int zone = std::min(NPAT - 1, e.d2 * NPAT / 128);
+      // big knob: a zone for each pattern; while playing the change waits for the end of the loop
+      int zone = std::min(m.npat - 1, e.d2 * m.npat / 128);
       if (zone != patZone_) {
         patZone_ = zone;
         if (roll) queued_ = zone == cur_ ? -1 : zone;

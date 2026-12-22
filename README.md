@@ -7,7 +7,7 @@ Senza JUCE: VST3 SDK di Steinberg (licenza MIT dalla 3.8) e basta, come GL-8.
 
 ## Cosa fa
 
-- 16 tracce mono a campioni, 8 pattern fino a 64 step, cambio pattern a fine giro
+- 16 tracce mono a campioni, da 8 a 128 pattern con nome, fino a 64 step, cambio pattern a fine giro
 - per traccia: tune, start, lunghezza, slice (fino a 32), reverse, livello, pan, filtro LP/HP/BP
   con risonanza, attacco, decay, mandate a delay (3/16 a tempo) e riverbero, velocity
 - **p-lock** di qualsiasi parametro su ogni step, probabilità, condizioni (1:2…4:4, Fill)
@@ -70,12 +70,18 @@ selezionato uno step (Shift+clic) scrivono i p-lock su quello step.
 | pad 3 | 3 | mute | sulle tracce mute |
 | pad 4 | 4 | solo | sulle tracce in solo |
 
-La **manopola grande** (CC 7 in modalità controller) sceglie il pattern: 8 zone = P1…P8, mentre
+La **manopola grande** (CC 7 in modalità controller) sceglie il pattern: una zona per ogni pattern, mentre
 suona il cambio parte a fine giro.
 
-Il pattern si cambia anche dalla DAW: il parametro **Pattern** (P1…P8, automatizzabile) o un MIDI
-**Program Change** 0…7 sulla traccia. Anche qui, mentre suona, il cambio parte a fine giro. È quello
+Il pattern si cambia anche dalla DAW: il parametro **Pattern** (P1…P128 con il nome, automatizzabile) o un MIDI
+**Program Change** 0…127 sulla traccia. Anche qui, mentre suona, il cambio parte a fine giro. È quello
 che usa il looper GL-8 in REAPER (riga della drum machine nella scaletta → Pattern, e il pannello Suoni).
+
+Nel pannello **+ Nuovo…** aggiunge un pattern in fondo (vuoto o copia di quello attuale) con il suo nome,
+fino a 128. Il nome si cambia nel campo accanto alla lista. **Elimina** toglie solo l'ultimo (dal P9 in su):
+così il numero di un pattern non cambia mai e le scalette di GL-8 restano giuste. I pattern si salvano nel
+progetto di REAPER / Ableton; i progetti di prima si aprono con i loro 8. Il parametro Pattern prima aveva 8
+posizioni: un'automazione scritta allora sulla traccia va riscritta (scalette e Program Change no).
 
 Anche la **banca** si cambia dalla DAW: il parametro **Banca** (0 = Interna, poi le cartelle di
 `Documenti/PASSO-16/banche` in ordine alfabetico, come nel pannello; in REAPER il valore mostra il nome).

@@ -41,6 +41,11 @@ input[type=range]{accent-color:var(--acc);width:110px}
 .grp{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.lbl{font-size:13px;color:var(--mute);margin-right:4px}
 .sq{width:40px;padding:0;position:relative}
 .sq.cur{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pats{display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-height:132px;overflow-y:auto;flex:1 1 320px;padding:2px}
+.pats .sq{width:auto;min-width:40px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;max-width:220px}
+.pats .sq i{font-style:normal;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.patbar{align-items:flex-start}.patbar .grp{flex:0 0 auto}#pname{width:170px}
+#pdlg label{display:flex;gap:8px;align-items:center;margin:8px 0}
 .sq.has::after{content:"";position:absolute;top:4px;right:4px;width:5px;height:5px;border-radius:50%;background:var(--acc)}
 .sq.q{animation:blink .5s steps(2) infinite}.sq.play{box-shadow:inset 0 -3px 0 var(--acc)}
 @keyframes blink{50%{background:var(--acc);color:#fff}}
@@ -151,8 +156,11 @@ dialog.wide{width:min(1180px,96vw)}
   <label class="fld">Volume <input id="vol" type="range" min="0" max="100"><output id="volo"></output></label>
 </header>
 
+<section class="row2 patbar">
+  <span class="lbl" style="line-height:40px">Pattern</span><div class="pats" id="pats"></div>
+  <div class="grp"><input id="pname" type="text" maxlength="28" placeholder="nome del pattern" aria-label="Nome del pattern"><button id="pnew">+ Nuovo…</button><button id="pdel" title="Toglie l'ultimo pattern (dal P9 in su). Ctrl+Z per tornare indietro">Elimina</button></div>
+</section>
 <section class="row2">
-  <div class="grp"><span class="lbl">Pattern</span><div class="grp" id="pats"></div></div>
   <div class="grp"><span class="lbl">Lunghezza</span><select id="plen"><option>16</option><option>32</option><option>48</option><option>64</option></select></div>
   <div class="grp"><span class="lbl">Pagina</span><div class="grp" id="pages"></div><button id="follow" class="tog" title="La pagina segue lo step che sta suonando">Segui</button></div>
   <div class="grp"><span class="lbl">Banca</span><select id="bank" aria-label="Banca suoni"></select><button id="bsave">Salva come…</button><button id="bimport">Importa…</button></div>
@@ -216,12 +224,13 @@ dialog.wide{width:min(1180px,96vw)}
     <li><kbd>Q</kbd>…<kbd>I</kbd> suonano le tracce 1–8, <kbd>A</kbd>…<kbd>K</kbd> le tracce 9–16</li>
     <li><kbd>↑</kbd> <kbd>↓</kbd> cambia traccia, <kbd>←</kbd> <kbd>→</kbd> cambia pagina, <kbd>Esc</kbd> deseleziona, <kbd>Canc</kbd> cancella il trig, <kbd>Ctrl+Z</kbd> annulla</li>
     <li>Cambio pattern mentre suona: parte alla fine del giro</li>
+    <li>Pattern: <b>+ Nuovo…</b> ne aggiunge uno in fondo (fino a 128), vuoto o copia di quello attuale, con il suo nome; il nome si cambia nel campo accanto. <b>Elimina</b> toglie solo l'ultimo, così i numeri usati nelle scalette non si spostano</li>
     <li>Condizioni: 1:2 = suona al 1° giro ogni 2, 3:4 = al 3° ogni 4, Fill = solo col tasto Fill acceso</li>
     <li>Trascina un file audio (wav, mp3, aiff…) sul display o su un nome traccia per caricarlo: viene salvato in Documenti\PASSO-16\samples</li>
     <li>Euclideo: scegli quanti colpi distribuire sugli step del pattern, la rotazione sposta il punto di partenza. Riscrive la traccia selezionata (Ctrl+Z per tornare indietro)</li>
     <li>BeatStep: con <b>Il pad seleziona la traccia</b> acceso, il pad che suoni diventa la traccia selezionata e gli encoder la modificano subito</li>
     <li>BeatStep, <b>CHAN + pad</b> cambia cosa fanno i pad: pad 1 = suonano, pad 2 = selezionano la traccia (ripremi la stessa per tornare alla traccia intera), pad 3 = mute, pad 4 = solo. I pad si accendono: coi colpi, con la traccia selezionata, con le tracce mute o in solo</li>
-    <li>Manopola grande del BeatStep: sceglie il pattern (8 zone), mentre suona cambia a fine giro</li>
+    <li>Manopola grande del BeatStep: sceglie il pattern (una zona per pattern), mentre suona cambia a fine giro</li>
     <li>Banca: il menu cambia tutti i suoni insieme (con nomi e parametri del kit). Le banche sono cartelle in Documenti\PASSO-16\banche</li>
     <li>Salva come…: salva i 16 suoni attuali, con i loro parametri, come banca nuova. Importa…: scegli dei file audio (anche tutti quelli di una cartella) e li assegno alle tracce in base al nome</li>
     <li>Libreria…: tutti i suoni in Documenti\PASSO-16 (banche, campioni caricati, pack). Clic su un suono = va sulla traccia selezionata e lo senti</li>
@@ -301,6 +310,13 @@ dialog.wide{width:min(1180px,96vw)}
   </div>
   <p id="smsg" aria-live="polite"></p>
 </dialog>
+<dialog id="pdlg">
+  <h2>Nuovo pattern</h2>
+  <label>Nome <input id="pnn" type="text" maxlength="28" placeholder="es. Strofa, Ritornello, Fill lungo"></label>
+  <label><input type="radio" name="pfrom" value="0" checked> Vuoto</label>
+  <label><input type="radio" name="pfrom" value="1"> <span id="pfromt"></span></label>
+  <div class="btns"><button id="pcreate">Crea</button><button id="pcancel">Annulla</button></div>
+</dialog>
 <input type="file" id="file" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" hidden>
 <input type="file" id="bfiles" accept="audio/*,.wav,.aif,.aiff,.mp3,.flac,.ogg" multiple hidden>
 
@@ -314,7 +330,10 @@ const FMT={tune:v=>(v>0?'+':'')+v,len:v=>v>=127?'INF':v,slices:v=>SL[v],slice:v=
   pan:v=>v==0?'C':(v<0?'L'+(-v):'R'+v),ftype:v=>['LP','HP','BP'][v],dec:v=>v>=127?'INF':v};
 const fmt=(k,v)=>(FMT[k]||(x=>x))(v);
 const pi=()=>poll.pat;
-const pat=()=>S.pats[pi()];
+// the plug-in sends the steps only of the pattern playing (and the next): the others have just "n",
+// how many they are. A pattern without its steps yet: drawn empty for a moment, not editable
+const pat=()=>{const P=S.pats[pi()]||S.pats[S.pats.length-1];if(!P.trigs){P.trigs=[];P.miss=1}return P};
+const ptag=i=>'P'+(i+1)+(S.pats[i]&&S.pats[i].name?' · '+S.pats[i].name:'');
 function status(m){$('#status').textContent=m||''}
 
 /* ---------- API ---------- */
@@ -331,6 +350,8 @@ const sendQ=[];let sending=false;
 // every local change bumps editSeq: a state fetched before it is stale and must not overwrite the page
 let editSeq=0,lastEdit=0;
 function cmd(o){editSeq++;lastEdit=Date.now();sendQ.push(o);if(!sending)flush()}
+// going to another pattern is not an edit to protect: its steps are wanted right away
+function cmdGo(o){cmd(o);lastEdit=0}
 const busy=()=>sendQ.length||sending||Object.keys(throttle).length||Date.now()-lastEdit<300;
 async function flush(){sending=true;while(sendQ.length){const o=sendQ.shift();
   try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify(o)});if(!r.ok&&r.err){status(r.err);const m=document.getElementById('smsg');if(m&&m.closest('dialog').open)m.textContent=r.err}}catch(e){setOnline(false)}}sending=false}
@@ -345,7 +366,8 @@ let lastV=0,fetchingState=false;
 async function doPoll(){
   try{const p=await api('/api/poll');setOnline(true);const patChanged=p.pat!==poll.pat;poll=p;
     if((p.v!==lastV||!S)&&!fetchingState&&!dragging&&(!S||!busy())){fetchingState=true;lastV=p.v;await loadState();fetchingState=false;waveFor=''}
-    else if(patChanged&&S){ss=-1;renderAll()}
+    else if(patChanged&&S){ss=-1;const P=S.pats[p.pat];if(!P||!P.trigs||P.miss){if(!fetchingState&&!dragging){fetchingState=true;await loadState();fetchingState=false}}else renderAll()}
+    else if(S&&pat().miss&&!busy())lastV=-1;
     renderLive(p);samplerLive(p)}catch(e){setOnline(false)}
   setTimeout(doPoll,online?40:1000)}
 
@@ -383,7 +405,7 @@ function renderLive(p){
   r.textContent=p.rec&&recSrc===0?'Stop registrazione':'Ricampiona uscita';mi.textContent=p.rec&&recSrc===1?'Stop registrazione':'Registra ingresso';
 }
 grid.addEventListener('contextmenu',e=>e.preventDefault());
-grid.addEventListener('pointerdown',e=>{if(!S)return;
+grid.addEventListener('pointerdown',e=>{if(!S||pat().miss)return;
   const b=e.target.closest('button');
   if(b){const t=+b.dataset.t,k=S.tracks[t],w=b.classList.contains('m')?'mute':'solo';k[w]=k[w]?0:1;cmd({c:w,t,v:k[w]});renderGrid();return}
   const h=e.target.closest('.th');if(h){selTrack(+h.dataset.t);return}
@@ -456,7 +478,10 @@ function drawWave(){const c=$('#wave'),box=c.parentElement,W=box.clientWidth,H=b
 new ResizeObserver(()=>drawWave()).observe($('#wavebox'));
 
 /* ---------- pattern e trasporto ---------- */
-function renderPats(){$('#pats').innerHTML=S.pats.map((p,i)=>`<button class="sq${i===pi()?' cur':''}${i===poll.q?' q':''}${p.trigs.length?' has':''}" data-i="${i}">P${i+1}</button>`).join('');
+let seenPat=-1;
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function renderPats(){const box=$('#pats'),y=box.scrollTop;box.innerHTML=S.pats.map((p,i)=>`<button class="sq${i===pi()?' cur':''}${i===poll.q?' q':''}${(p.miss?p.n:p.trigs?p.trigs.length:p.n)?' has':''}" data-i="${i}">P${i+1}${p.name?'<i>'+esc(p.name)+'</i>':''}</button>`).join('');box.scrollTop=y;if(seenPat!==pi()){seenPat=pi();patSeen()}
+  if(document.activeElement!==$('#pname'))$('#pname').value=pat().name||'';$('#pdel').disabled=S.pats.length<=8||pi()!==S.pats.length-1;$('#pnew').disabled=S.pats.length>=128;
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
 function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#volo').textContent=volDb(S.vol);$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
@@ -468,7 +493,17 @@ const volDb=v=>v<=0?'−∞':v<=80?(40*Math.log10(v/80)).toFixed(1)+' dB':'+'+(6
 $('#vol').oninput=e=>{S.vol=+e.target.value;$('#volo').textContent=volDb(S.vol);cmdThrottled('vol',{c:'vol',v:S.vol})};
 $('#fill').onclick=()=>{S.fill=S.fill?0:1;cmd({c:'fill',v:S.fill});renderTop()};
 $('#rec').onclick=()=>{S.recLive=S.recLive?0:1;cmd({c:'rec',v:S.recLive});renderTop();if(S.recLive)status('Rec live: con la DAW in play, i pad scrivono i trig sullo step più vicino')};
-$('#pats').onclick=e=>{const b=e.target.closest('button');if(!b)return;cmd({c:'pattern',v:+b.dataset.i});if(!poll.roll){poll.pat=+b.dataset.i;ss=-1;pg=0;renderAll()}};
+// the pattern in use always in sight (the list scrolls when they are many)
+function patSeen(){const b=$('#pats').children[pi()],box=$('#pats');if(b&&(b.offsetTop-box.offsetTop<box.scrollTop||b.offsetTop-box.offsetTop+b.offsetHeight>box.scrollTop+box.clientHeight))box.scrollTop=b.offsetTop-box.offsetTop-8}
+$('#pats').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.i;$('#pname').blur();cmdGo({c:'pattern',v:i});if(!poll.roll&&S.pats[i].trigs&&!S.pats[i].miss){poll.pat=i;ss=-1;pg=0;renderAll()}};
+$('#pname').oninput=e=>{const P=pat(),i=pi();P.name=e.target.value;cmdThrottled('pn'+i,{c:'patName',p:i,v:P.name});renderPats()};
+$('#pname').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'||e.key==='Escape')e.target.blur()};
+$('#pnew').onclick=()=>{$('#pnn').value='';$('#pfromt').textContent='Copia di '+ptag(pi());document.querySelector('input[name=pfrom][value="0"]').checked=true;$('#pdlg').showModal();$('#pnn').focus()};
+$('#pcancel').onclick=()=>$('#pdlg').close();
+$('#pcreate').onclick=()=>{const n=S.pats.length,copy=document.querySelector('input[name=pfrom]:checked').value==='1',v=$('#pnn').value.trim();
+  cmdGo({c:'patNew',v,from:copy?pi():-1});$('#pdlg').close();ss=-1;status('P'+(n+1)+(v?' · '+v:'')+' creato'+(poll.roll?': parte a fine giro':''))};
+$('#pdlg').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&e.target.closest('input')){e.preventDefault();$('#pcreate').click()}});
+$('#pdel').onclick=()=>{const i=pi(),t=ptag(i);cmdGo({c:'patDel',p:i});ss=-1;status(t+' eliminato (Ctrl+Z per tornare indietro)')};
 $('#pages').onclick=e=>{const b=e.target.closest('button');if(!b)return;pg=+b.dataset.i;renderAll()};
 $('#plen').onchange=e=>{pat().len=+e.target.value;cmd({c:'len',p:pi(),v:+e.target.value});renderAll()};
 $('#pcopy').onclick=()=>{cmd({c:'copy',p:pi()});S.clip=1;renderPats();status('Pattern P'+(pi()+1)+' copiato')};
@@ -571,7 +606,7 @@ $('#blib').onclick=()=>openLib('load');$('#lsearch').oninput=renderLib;$('#lclos
 
 /* ---------- progetto ---------- */
 const dlg=$('#dlg');
-$('#proj').onclick=()=>{$('#ptxt').value=JSON.stringify({passo16:1,swing:S.swing,vol:S.vol,tracks:S.tracks.map(k=>({name:k.name,mute:k.mute,solo:k.solo,ch:k.ch,note:k.note,p:k.p})),pats:S.pats});dlg.showModal()};
+$('#proj').onclick=async()=>{let F;try{F=await api('/api/state?full=1')}catch(e){status('plugin non raggiungibile');return}$('#ptxt').value=JSON.stringify({passo16:1,swing:S.swing,vol:S.vol,tracks:S.tracks.map(k=>({name:k.name,mute:k.mute,solo:k.solo,ch:k.ch,note:k.note,p:k.p})),pats:F.pats});dlg.showModal()};
 $('#pcp').onclick=async()=>{try{await navigator.clipboard.writeText($('#ptxt').value);status('Progetto copiato negli appunti')}catch(e){$('#ptxt').select();status('Seleziona il testo e copialo con Ctrl+C')}};
 $('#pld').onclick=()=>{let j;try{j=JSON.parse($('#ptxt').value)}catch(e){status('Il testo non è un progetto valido');return}
   if(j.kit&&j.pats&&j.pats[0]&&j.pats[0].tr)j=fromBrowser(j);cmd({c:'import',data:j});dlg.close();ss=-1;status('Progetto caricato')};

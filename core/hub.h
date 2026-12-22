@@ -38,7 +38,7 @@ class Hub {
   bool loadState(const std::string& json);
 
   // the page's API, also used by the tests without HTTP
-  std::string stateJson();
+  std::string stateJson(bool full = false);   // full: the steps of every pattern (else only the one playing / next)
   std::string pollJson();
   std::string command(const std::string& body);   // returns {"ok":...}
   std::string loadSampleWav(int t, const std::string& name, const std::string& wav);
@@ -54,6 +54,8 @@ class Hub {
   // The banks in the order of the "Banca" parameter: 0 = Interna, then the folders A..Z (as the
   // page lists them). Cached for a second (the controller formats the parameter with it).
   static std::vector<std::string> bankNames();
+  // The patterns of instance `inst` as the "Pattern" parameter shows them: "P1", "P9 · Strofa"...
+  static std::vector<std::string> patternNames(int inst);
   // "Banca" from the host (the GL-8 bridge in REAPER, automation): any thread, no file work
   // here. The pump thread loads it and it goes in at the end of the loop (right away if stopped).
   void requestBank(int index) { bankReq_.store(index); bankReqSeq_.fetch_add(1); }
@@ -62,6 +64,16 @@ class Hub {
   std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
 
  private:
+  // an undo step: the head + only the steps in use (a whole Model is 3.7 MB)
+  struct Snapshot {
+    ModelHead head;
+    struct Pat { int len; char name[32]; std::vector<std::pair<uint16_t, Trig>> tr; };
+    std::vector<Pat> pats;
+  };
+  static void takeSnapshot(const Model& m, Snapshot& s);
+  static void putSnapshot(const Snapshot& s, Model& m);
+  void patternsChanged();            // mu_ held: some were added / removed, nobody stays past the end
+  bool validP(int p) const { return p >= 0 && p < M_.npat; }
   void publish();                    // mu_ held
   void pushUndo(const std::string& key, int t, int s);
   void pump();
@@ -98,14 +110,16 @@ class Hub {
   std::string editTrack(int t, const std::string& op, int a, int b, double db);
   std::string undoSample(int t);
   std::string chop(int t, const J& pts, int end, int dest, int choke);
-  void writeModel(std::string& o, bool forHost);
+  void writeModel(std::string& o, bool forHost, bool allSteps);
   bool readModel(const J& j, Model& m, std::string* names, std::string* paths);
   Trig& trig(int p, int t, int s) { return M_.pat[p].tr[t][s]; }
 
   Engine& eng_;
   std::mutex mu_;
   Model M_;
-  std::deque<std::unique_ptr<Model>> undo_;
+  std::deque<std::unique_ptr<Snapshot>> undo_;
+  std::mutex namesMu_;               // patNames_ only: the host's window thread reads it
+  std::vector<std::string> patNames_;
   std::string undoKey_;
   double undoAt_ = 0;
   std::unique_ptr<Pattern> clip_;

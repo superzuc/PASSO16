@@ -1,5 +1,6 @@
 // Hub + engine without HTTP: commands, live rec, BeatStep CC, samples, saved state.
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <memory>
@@ -115,6 +116,79 @@ int main() {
     CHECK(lit); }   // solo mode: the soloed pad is lit on channel 4
   run(e, tr, 1, {{0, 0xB0, 7, 100}});   // stopped: zone 6 right away
   CHECK(e.curPattern == 6);
+  // patterns: new ones, with a name, copied; names in the "Pattern" parameter; only the last goes away
+  {
+    auto ok = [&](const std::string& c) { return h.command(c).find("\"ok\":true") != std::string::npos; };
+    auto& F = e.models;
+    h.command("{\"c\":\"pattern\",\"v\":2}"); run(e, tr, 1);
+    int n2 = 0; for (auto& r : F.front().pat[2].tr) for (auto& g : r) n2 += g.on;
+    CHECK(n2 > 0 && F.front().npat == 8);
+    CHECK(!ok("{\"c\":\"patDel\",\"p\":7}"));                       // the first 8 stay
+    CHECK(!ok("{\"c\":\"toggle\",\"p\":8,\"t\":0,\"s\":0}"));       // P9 is not there yet
+    CHECK(ok("{\"c\":\"patNew\",\"v\":\"Strofa\",\"from\":2}")); run(e, tr, 1);
+    CHECK(F.front().npat == 9 && e.curPattern == 8 && std::string(F.front().pat[8].name) == "Strofa");
+    { int n = 0; for (auto& r : F.front().pat[8].tr) for (auto& g : r) n += g.on; CHECK(n == n2); }
+    CHECK(ok("{\"c\":\"patNew\",\"v\":\"Perch\xC3\xA9 no\",\"from\":-1}")); run(e, tr, 1);
+    CHECK(F.front().npat == 10 && e.curPattern == 9);
+    { int n = 0; for (auto& r : F.front().pat[9].tr) for (auto& g : r) n += g.on; CHECK(n == 0); }
+    CHECK(ok("{\"c\":\"patName\",\"p\":0,\"v\":\"Intro\"}"));
+    auto names = Hub::patternNames(h.instance());
+    CHECK(names.size() == 10 && names[0] == "P1 \xC2\xB7 Intro" && names[1] == "P2" && names[8] == "P9 \xC2\xB7 Strofa" &&
+          names[9] == "P10 \xC2\xB7 Perch\xC3\xA9 no");
+    CHECK(Hub::patternNames(99).empty());
+    // the page gets the steps of the pattern in use only; ?full=1 all of them
+    CHECK(ok("{\"c\":\"toggle\",\"p\":9,\"t\":3,\"s\":7}")); run(e, tr, 1);
+    std::string st = h.stateJson(), full = h.stateJson(true);
+    auto count = [](const std::string& a, const std::string& b) { int n = 0; for (size_t p = 0; (p = a.find(b, p)) != std::string::npos; p++) n++; return n; };
+    CHECK(count(st, "\"trigs\":") == 1 && count(full, "\"trigs\":") == 10 && st.find("[3,7,100,0,[]]") != std::string::npos);
+    // Program Change to P9, to one that is not there (ignored)
+    run(e, tr, 1, {{0, 0xC0, 8, 0}}); CHECK(e.curPattern == 8);
+    run(e, tr, 1, {{0, 0xC0, 50, 0}}); CHECK(e.curPattern == 8);
+    // paste and Svuota keep the name
+    h.command("{\"c\":\"copy\",\"p\":9}"); CHECK(ok("{\"c\":\"paste\",\"p\":8}")); run(e, tr, 1);
+    CHECK(std::string(F.front().pat[8].name) == "Strofa" && F.front().pat[8].tr[3][7].on == 1);
+    h.command("{\"c\":\"clearPat\",\"p\":8}"); run(e, tr, 1);
+    CHECK(std::string(F.front().pat[8].name) == "Strofa" && F.front().pat[8].tr[3][7].on == 0);
+    h.command("{\"c\":\"undo\"}"); run(e, tr, 1);
+    CHECK(F.front().pat[8].tr[3][7].on == 1);
+    // delete: only the last; while it plays it moves off it; undo brings it back
+    CHECK(!ok("{\"c\":\"patDel\",\"p\":8}"));
+    h.command("{\"c\":\"pattern\",\"v\":9}"); run(e, tr, 1);
+    tr.playing = true; tr.ppq = 0; run(e, tr, 4);
+    CHECK(ok("{\"c\":\"patDel\",\"p\":9}")); run(e, tr, 1);
+    CHECK(F.front().npat == 9 && e.curPattern == 8);
+    h.command("{\"c\":\"undo\"}"); run(e, tr, 1);
+    CHECK(F.front().npat == 10 && F.front().pat[9].tr[3][7].on == 1 && std::string(F.front().pat[9].name) == "Perch\xC3\xA9 no");
+    // new while playing: waits for the end of the loop
+    CHECK(ok("{\"c\":\"patNew\",\"v\":\"Coda\"}")); run(e, tr, 1);
+    CHECK(e.curPattern == 8 && e.queuedPattern == 10);
+    for (int i = 0; i < 800 && e.curPattern != 10; i++) run(e, tr, 1);
+    CHECK(e.curPattern == 10);
+    tr.playing = false; run(e, tr, 1);
+    // saved and loaded with the project; an old project (8 patterns) after it goes back to 8
+    std::string sv = h.saveState();
+    std::string old = sv; { size_t a = old.find("\"pats\":["); old = old.substr(0, a) + "\"pats\":[{\"len\":32,\"trigs\":[[0,0,100,0,[]]]},{\"len\":16,\"trigs\":[]}]}"; }
+    CHECK(h.loadState(old)); run(e, tr, 1);
+    CHECK(F.front().npat == 8 && F.front().pat[0].len == 32 && e.curPattern == 0 && Hub::patternNames(h.instance())[0] == "P1");
+    { int n = 0; for (int p = 1; p < 8; p++) for (auto& r : F.front().pat[p].tr) for (auto& g : r) n += g.on; CHECK(n == 0); }
+    CHECK(h.loadState(sv)); run(e, tr, 1);
+    CHECK(F.front().npat == 11 && std::string(F.front().pat[10].name) == "Coda" && F.front().pat[9].tr[3][7].on == 1);
+    CHECK(h.saveState() == sv || h.saveState().size() == sv.size());
+    // up to 128, a long name is cut on a whole character, and it stays quick
+    for (int i = 11; i < 128; i++) h.command("{\"c\":\"patNew\",\"v\":\"Pezzo " + std::to_string(i) + "\",\"from\":0}");
+    run(e, tr, 1);
+    CHECK(F.front().npat == 128 && !ok("{\"c\":\"patNew\"}"));
+    run(e, tr, 1, {{0, 0xC0, 127, 0}}); CHECK(e.curPattern == 127);
+    h.command("{\"c\":\"patName\",\"p\":127,\"v\":\"\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\xC3\xA0\"}"); run(e, tr, 1);
+    CHECK(std::string(F.front().pat[127].name).size() == 30);
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; i++) h.command("{\"c\":\"param\",\"t\":1,\"k\":0,\"v\":" + std::to_string(i % 20) + "}");
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 100;
+    std::printf("128 patterns: an edit takes %.2f ms, the page's state %zu bytes, the saved one %zu\n", ms, h.stateJson().size(), h.saveState().size());
+    CHECK(ms < 20);
+    CHECK(h.loadState(saved)); run(e, tr, 1);
+    CHECK(F.front().npat == 8);
+  }
   // banks: import files of a kit, auto-map them, load the bank, save a new one, library
   {
     auto wavOf = [](int n, float v) { Sample q; q.sr = 44100; q.L.assign(n, v); auto w = writeWavFloat(q); return std::string(w.begin(), w.end()); };

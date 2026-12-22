@@ -149,7 +149,7 @@ class Engine {
   double intPpq_ = 0;          // own clock (host stopped, internal play)
   uint64_t skip_[NT] = {};     // steps just recorded live: do not play them again in this pass
   uint32_t rng_ = 22222;
-  int patZone_ = -1;           // big BeatStep knob (CC 7): which of the 8 patterns it points at
+  int patZone_ = -1;           // big BeatStep knob (CC 7): which pattern it points at
   float masterGain_ = 1.0f;
   int noteOffLeft_[NT];
   uint8_t noteOffMsg_[NT][2];

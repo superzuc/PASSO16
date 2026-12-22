@@ -49,14 +49,15 @@ static const FUID kProcUID(0x6216741E, 0x05B943E5, 0x92C9DC6D, 0x76C6C4F4);
 static const FUID kCtrlUID(0xF58495A7, 0x848F4710, 0x93A25700, 0x89E8B38B);
 
 enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200, PID_PATTERN = 300, PID_BANK = 301 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
-// PID_PATTERN: "Pattern" P1..P8, set by the host (automation, a script like the GL-8 bridge in
-// REAPER) or by a MIDI Program Change 0..7. Like the knob: while it plays the change waits for
-// the end of the loop.
+// PID_PATTERN: "Pattern" P1..P128, set by the host (automation, a script like the GL-8 bridge in
+// REAPER) or by a MIDI Program Change 0..127. Like the knob: while it plays the change waits for
+// the end of the loop. A pattern that does not exist is ignored.
 // PID_BANK: "Banca", 0 = Interna, then the folders of Documenti/PASSO-16/banche A..Z (the order
 // of the page). Set by the host (the GL-8 bridge in REAPER, automation): the bank is read in the
 // background and goes in at the end of the loop (right away when stopped). The plug-in writes it
 // back when the bank changes from the page, so the host always shows the one in use.
 constexpr int kBankSteps = 63;   // 64 banks: Interna + 63 folders
+constexpr int kPatSteps = NPAT - 1;
 
 //------------------------------------------------------------------------ processor
 class Proc : public AudioEffect {
@@ -173,9 +174,9 @@ class Proc : public AudioEffect {
           }
           continue;
         }
-        if (id == PID_PATTERN) {   // pattern P1..P8: a program change for the engine
+        if (id == PID_PATTERN) {   // pattern P1..P128: a program change for the engine
           if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue)
-            midiIn_.push_back({off, 0xC0, (uint8_t)std::lround(std::max(0.0, std::min(1.0, v)) * (NPAT - 1)), 0});
+            midiIn_.push_back({off, 0xC0, (uint8_t)std::lround(std::max(0.0, std::min(1.0, v)) * kPatSteps), 0});
           continue;
         }
         int cc = id == PID_KNOB ? 7 : (id >= PID_CC0 && id < PID_CC0 + NP) ? 20 + (int)(id - PID_CC0) : -1;
@@ -304,30 +305,27 @@ class Ctrl : public EditControllerEx1, public IMidiMapping, public ChannelContex
       parameters.addParameter(w, nullptr, 0, 0, ParameterInfo::kIsHidden, PID_CC0 + k);
     }
     parameters.addParameter(STR16("Pattern (manopola grande)"), nullptr, 0, 0, ParameterInfo::kIsHidden, PID_KNOB);
-    // "Pattern" P1..P8: what the host and MIDI Program Change use
-    auto* pat = new StringListParameter(STR16("Pattern"), PID_PATTERN, nullptr,
-                                        ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange);
-    for (int i = 0; i < NPAT; i++) {
-      char name[8];
-      std::snprintf(name, sizeof name, "P%d", i + 1);
-      Steinberg::Vst::String128 w{};
-      for (int c = 0; name[c] && c < 7; c++) w[c] = (Steinberg::char16)name[c];
-      pat->appendString(w);
-    }
-    parameters.addParameter(pat);
+    // "Pattern" P1..P128: what the host and MIDI Program Change use (names: getParamStringByValue)
+    parameters.addParameter(STR16("Pattern"), nullptr, kPatSteps, 0,
+                            ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange, PID_PATTERN);
     // "Banca": what the GL-8 bridge sets; its value shows the bank's name (getParamStringByValue)
     parameters.addParameter(STR16("Banca"), nullptr, kBankSteps, 0, ParameterInfo::kCanAutomate, PID_BANK);
     return kResultOk;
   }
 
-  // "Banca" shows the name of the bank (REAPER: TrackFX_FormatParamValueNormalized; the GL-8 bridge
-  // reads the list this way). "—" past the last bank.
+  // "Banca" shows the name of the bank, "Pattern" the number and the name of the pattern ("P9 ·
+  // Strofa"). The GL-8 bridge in REAPER reads both lists this way
+  // (TrackFX_FormatParamValueNormalized). "—" past the last one.
   tresult PLUGIN_API getParamStringByValue(ParamID tag, ParamValue v, String128 string) SMTG_OVERRIDE {
-    if (tag != PID_BANK) return EditControllerEx1::getParamStringByValue(tag, v, string);
-    int idx = (int)std::lround(std::max(0.0, std::min(1.0, v)) * kBankSteps);
-    auto names = Hub::bankNames();
+    if (tag != PID_BANK && tag != PID_PATTERN) return EditControllerEx1::getParamStringByValue(tag, v, string);
+    const int steps = tag == PID_BANK ? kBankSteps : kPatSteps;
+    int idx = (int)std::lround(std::max(0.0, std::min(1.0, v)) * steps);
+    auto names = tag == PID_BANK ? Hub::bankNames() : Hub::patternNames(inst_ > 0 ? inst_ : 1);
     std::string n = idx < (int)names.size() ? names[(size_t)idx] : std::string("\xE2\x80\x94");
-    // UTF-8 -> UTF-16
+    toUtf16(n, string);
+    return kResultOk;
+  }
+  static void toUtf16(const std::string& n, String128 string) {
     std::memset(string, 0, sizeof(String128));
     int o = 0;
     for (size_t i = 0; i < n.size() && o < 127;) {
@@ -346,7 +344,6 @@ class Ctrl : public EditControllerEx1, public IMidiMapping, public ChannelContex
         string[o++] = (char16)cp;
       }
     }
-    return kResultOk;
   }
 
   tresult PLUGIN_API notify(IMessage* msg) SMTG_OVERRIDE {
@@ -374,7 +371,7 @@ class Ctrl : public EditControllerEx1, public IMidiMapping, public ChannelContex
                                                  ParamID& id) SMTG_OVERRIDE {
     if (busIndex != 0) return kResultFalse;
     if (cc == 7) { id = PID_KNOB; return kResultTrue; }   // the big knob: pattern
-    if (cc == kCtrlProgramChange) { id = PID_PATTERN; return kResultTrue; }   // Program Change 0..7 = P1..P8
+    if (cc == kCtrlProgramChange) { id = PID_PATTERN; return kResultTrue; }   // Program Change 0..127 = P1..P128
     if (cc < 20 || cc >= 20 + NP) return kResultFalse;
     id = PID_CC0 + (cc - 20);
     return kResultTrue;
