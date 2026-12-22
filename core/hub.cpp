@@ -1424,6 +1424,7 @@ void Hub::pumpBank() {
   if (seq == bankDone_) return;
   bankDone_ = seq;
   int req = bankReq_.load();
+  const int64_t at = bankReqAt_.load();
   auto names = bankNames();
   if (req < 0 || req >= (int)names.size()) return;
   const std::string name = names[(size_t)req];
@@ -1438,6 +1439,7 @@ void Hub::pumpBank() {
   bankErr_.clear();
   pendingKit_ = std::move(k);
   Cmd c{Cmd::KIT_ARM};
+  c.at = at;
   if (eng_.processing() && eng_.rolling.load() && eng_.cmds.push(c)) return;
   applyKit(*pendingKit_);
   pendingKit_.reset();

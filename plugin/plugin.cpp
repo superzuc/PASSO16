@@ -48,7 +48,7 @@ namespace passo {
 static const FUID kProcUID(0x6216741E, 0x05B943E5, 0x92C9DC6D, 0x76C6C4F4);
 static const FUID kCtrlUID(0xF58495A7, 0x848F4710, 0x93A25700, 0x89E8B38B);
 
-enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200, PID_PATTERN = 300, PID_BANK = 301 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
+enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200, PID_PATTERN = 300, PID_BANK = 301, PID_AT = 302 };   // PID_CC0 + k = encoder k (CC 20 + k), PID_KNOB = big knob (CC 7); hidden
 // PID_PATTERN: "Pattern" P1..P128, set by the host (automation, a script like the GL-8 bridge in
 // REAPER) or by a MIDI Program Change 0..127. Like the knob: while it plays the change waits for
 // the end of the loop. A pattern that does not exist is ignored.
@@ -56,6 +56,10 @@ enum : ParamID { PID_OPEN = 0, PID_CC0 = 100, PID_KNOB = 200, PID_PATTERN = 300,
 // of the page). Set by the host (the GL-8 bridge in REAPER, automation): the bank is read in the
 // background and goes in at the end of the loop (right away when stopped). The plug-in writes it
 // back when the bank changes from the page, so the host always shows the one in use.
+// PID_AT: "GL-8 quando", for the scaletta of GL-8 in REAPER: the 16th note of the project (value *
+// 2^20, exact even as a float) on which the next Pattern / Banca has to come in, whatever step the
+// pattern is on. 0 = at the end of the loop. Set before them.
+constexpr double kAtScale = 1048576.0;
 constexpr int kBankSteps = 63;   // 64 banks: Interna + 63 folders
 constexpr int kPatSteps = NPAT - 1;
 
@@ -158,6 +162,16 @@ class Proc : public AudioEffect {
     // encoders: CCs mapped to hidden parameters
     if (data.inputParameterChanges) {
       int32 n = data.inputParameterChanges->getParameterCount();
+      for (int32 i = 0; i < n; i++) {   // "when" first: the pattern / bank of this block needs it
+        IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
+        int32 off;
+        ParamValue v;
+        if (q && q->getParameterId() == PID_AT && q->getPointCount() > 0 &&
+            q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
+          long long k = std::llround(std::max(0.0, std::min(1.0, v)) * kAtScale);
+          engine_->setChangeAt(k > 0 ? k : -1);
+        }
+      }
       for (int32 i = 0; i < n; i++) {
         IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
         if (!q) continue;
@@ -170,7 +184,7 @@ class Proc : public AudioEffect {
           // the first second, and only a different bank.
           if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
             int idx = (int)std::lround(std::max(0.0, std::min(1.0, v)) * kBankSteps);
-            if (Engine::now() - startedAt_ > 1.0 && idx != hub_->bankIndex()) hub_->requestBank(idx);
+            if (Engine::now() - startedAt_ > 1.0 && idx != hub_->bankIndex()) hub_->requestBank(idx, engine_->changeAt());
           }
           continue;
         }
@@ -310,6 +324,7 @@ class Ctrl : public EditControllerEx1, public IMidiMapping, public ChannelContex
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange, PID_PATTERN);
     // "Banca": what the GL-8 bridge sets; its value shows the bank's name (getParamStringByValue)
     parameters.addParameter(STR16("Banca"), nullptr, kBankSteps, 0, ParameterInfo::kCanAutomate, PID_BANK);
+    parameters.addParameter(STR16("GL-8 quando"), nullptr, 0, 0, ParameterInfo::kCanAutomate, PID_AT);
     return kResultOk;
   }
 

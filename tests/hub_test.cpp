@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <cstdio>
 #include <thread>
@@ -116,6 +117,46 @@ int main() {
     CHECK(lit); }   // solo mode: the soloed pad is lit on channel 4
   run(e, tr, 1, {{0, 0xB0, 7, 100}});   // stopped: zone 6 right away
   CHECK(e.curPattern == 6);
+  // the scaletta: pattern and bank exactly on a bar, in the middle of a 64-step pattern
+  {
+    std::string before = h.saveState();
+    h.command("{\"c\":\"len\",\"p\":0,\"v\":64}"); h.command("{\"c\":\"pattern\",\"v\":0}"); run(e, tr, 1);
+    tr.playing = true; tr.ppq = 0;
+    auto until = [&](double ppq) { while (tr.ppq < ppq) run(e, tr, 1); };
+    // where a change happened, in 16ths
+    auto when = [&](std::function<bool()> f) { for (int i = 0; i < 20000 && !f(); i++) run(e, tr, 1); return tr.ppq * 4; };
+    until(6);                                       // bar 2, beat 3: step 24 of 64
+    e.setChangeAt(32); run(e, tr, 1, {{0, 0xC0, 4, 0}});
+    CHECK(e.curPattern == 0 && e.queuedPattern == 4);
+    double w = when([&] { return e.curPattern == 4; });
+    CHECK(w >= 32 && w < 32.2 && e.playStep == 0);  // bar 3, from its first step
+    // without it: at the end of the loop, as always (pattern 4 has 16 steps: bar 4)
+    e.setChangeAt(-1); run(e, tr, 1, {{0, 0xC0, 0, 0}});
+    w = when([&] { return e.curPattern == 0; }); CHECK(w >= 47 && w < 47.2);   // (it moves on once the last step is out)
+    // an old "when" is not taken for the next change: pattern 0 is 64 long, it ends at 48 + 64
+    e.setChangeAt(16); run(e, tr, 1); CHECK(e.changeAt() == -1); run(e, tr, 1, {{0, 0xC0, 3, 0}});
+    w = when([&] { return e.curPattern == 3; }); CHECK(w >= 111 && w < 111.2);
+    // asked a moment late (2 steps after): in at once, in its place
+    e.setChangeAt(128); until(130.5 / 4); run(e, tr, 1, {{0, 0xC0, 0, 0}});
+    w = when([&] { return e.curPattern == 0; }); CHECK(w >= 130 && w < 131.2 && e.playStep == 3);
+    // a bank: in the last 16th before bar 11 (160), with pattern 0 at step 32 of 64
+    { Sample q; q.sr = 44100; q.L.assign(700, 0.2f); auto wv = writeWavFloat(q);
+      CHECK(h.importBankFile("Bar", "01_Kick_1.wav", std::string(wv.begin(), wv.end())).find("true") != std::string::npos); }
+    int k0 = h.bankIndex(), other = -1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // the list of the banks is cached for a second
+    { auto bn = Hub::bankNames(); for (size_t q = 0; q < bn.size(); q++) if (bn[q] == "Bar") other = (int)q; }
+    CHECK(other > 0 && other != k0);
+    run(e, tr, 1);                                  // (audio running, or it goes in at once)
+    h.requestBank(other, 160);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    until(158.6 / 4); std::this_thread::sleep_for(std::chrono::milliseconds(40)); run(e, tr, 1);
+    CHECK(h.bankIndex() == k0);
+    until(159.3 / 4); std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    CHECK(h.bankIndex() == other);
+    run(e, tr, 1); CHECK(e.sampleFrames[0] == 700);
+    tr.playing = false; run(e, tr, 1);
+    CHECK(h.loadState(before)); run(e, tr, 1);
+  }
   // patterns: new ones, with a name, copied; names in the "Pattern" parameter; only the last goes away
   {
     auto ok = [&](const std::string& c) { return h.command(c).find("\"ok\":true") != std::string::npos; };

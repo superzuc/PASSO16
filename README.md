@@ -76,6 +76,8 @@ suona il cambio parte a fine giro.
 Il pattern si cambia anche dalla DAW: il parametro **Pattern** (P1…P128 con il nome, automatizzabile) o un MIDI
 **Program Change** 0…127 sulla traccia. Anche qui, mentre suona, il cambio parte a fine giro. È quello
 che usa il looper GL-8 in REAPER (riga della drum machine nella scaletta → Pattern, e il pannello Suoni).
+Dalla **scaletta** pattern e banca entrano esattamente all'inizio della bar scelta, anche a metà di un pattern
+lungo, e il pattern nuovo parte dal suo primo step: GL-8 dice prima il punto col parametro *GL-8 quando*.
 
 Nel pannello **+ Nuovo…** aggiunge un pattern in fondo (vuoto o copia di quello attuale) con il suo nome,
 fino a 128. Il nome si cambia nel campo accanto alla lista. **Elimina** toglie solo l'ultimo (dal P9 in su):

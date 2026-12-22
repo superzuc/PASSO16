@@ -58,7 +58,8 @@ class Hub {
   static std::vector<std::string> patternNames(int inst);
   // "Banca" from the host (the GL-8 bridge in REAPER, automation): any thread, no file work
   // here. The pump thread loads it and it goes in at the end of the loop (right away if stopped).
-  void requestBank(int index) { bankReq_.store(index); bankReqSeq_.fetch_add(1); }
+  // at: the 16th of the project it has to be in for (the scaletta), -1 = the end of the loop.
+  void requestBank(int index, int64_t at = -1) { bankReqAt_.store(at); bankReq_.store(index); bankReqSeq_.fetch_add(1); }
   int bankIndex() const { return bankIdx_.load(); }      // the bank in use, as "Banca" index
   uint32_t bankSeq() const { return bankSeq_.load(); }   // bumps when it changes
   std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
@@ -127,6 +128,7 @@ class Hub {
   std::string rrName_[NT][NRR], rrPath_[NT][NRR];   // round-robin alternatives (empty name = free)
   std::string bank_ = "Interna";   // last bank loaded or saved (shown in the page)
   std::atomic<int> bankReq_{-1}, bankIdx_{0};
+  std::atomic<int64_t> bankReqAt_{-1};
   std::atomic<uint32_t> bankReqSeq_{0};
   uint32_t bankDone_ = 0;          // pump thread: the last request handled
   std::string bankErr_;            // mu_: why the last "Banca" did not load

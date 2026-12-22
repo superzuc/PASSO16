@@ -208,6 +208,12 @@ void Engine::scheduleStep(int step, int offset, const Model& m, std::vector<Midi
   }
 }
 
+void Engine::queue(int r, bool roll) {
+  queuedAt_ = -1;
+  if (roll) queued_ = r == cur_ ? -1 : r;
+  else { cur_ = r; queued_ = -1; }
+}
+
 void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const float* inL, const float* inR,
                      float* outL, float* outR, int n, std::vector<MidiOut>* midiOut) {
   lastProcess.store(now(), std::memory_order_relaxed);
@@ -230,7 +236,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
         retire(old);
         break;
       }
-      case Cmd::KIT_ARM: kitArmed_ = true; break;
+      case Cmd::KIT_ARM: kitArmed_ = true; kitAt_ = c.at; break;
       case Cmd::RR:
         if (c.idx >= 0 && c.idx < NRR) { retire(rr_[c.t][c.idx]); rr_[c.t][c.idx] = c.sample; }
         else delete c.sample;
@@ -275,14 +281,13 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
 
   // a pattern taken away (Elimina, undo, another project)
   if (cur_ >= m.npat) cur_ = m.npat - 1;
-  if (queued_ >= m.npat) queued_ = -1;
+  if (queued_ >= m.npat) queued_ = queuedAt_ = -1;
 
   // pattern asked by the page
   if (m.reqSeq != seenReq_) {
     seenReq_ = m.reqSeq;
     int r = std::max(0, std::min(m.npat - 1, m.reqPattern));
-    if (wasRolling_) queued_ = r == cur_ ? -1 : r;
-    else { cur_ = r; queued_ = -1; }
+    queue(r, wasRolling_);
   }
 
   // clock: the host's when it plays, else our own if "play interno" is on
@@ -304,8 +309,9 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     }
   } else if (wasRolling_) {
     playStep = -1;
-    if (queued_ >= 0) { cur_ = queued_; queued_ = -1; }
+    if (queued_ >= 0) { cur_ = queued_; queued_ = queuedAt_ = -1; }
   }
+  if (roll && at_ >= 0 && nextAbs_ - at_ > 16) at_ = -1;   // long gone: not for the next request
 
   // MIDI in: notes 36..51 play the tracks, CC 20..35 are the 16 knobs of the selected track
   for (int i = 0; i < nMidi; i++) {
@@ -326,15 +332,14 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
       int r = e.d1;
       if (r >= m.npat) continue;
       patZone_ = -1;
-      if (roll) queued_ = r == cur_ ? -1 : r;
-      else { cur_ = r; queued_ = -1; }
+      queue(r, roll);
+      if (queued_ >= 0) queuedAt_ = at_;     // the scaletta of GL-8: exactly on that bar
     } else if (type == 0xB0 && e.d1 == 7) {
       // big knob: a zone for each pattern; while playing the change waits for the end of the loop
       int zone = std::min(m.npat - 1, e.d2 * m.npat / 128);
       if (zone != patZone_) {
         patZone_ = zone;
-        if (roll) queued_ = zone == cur_ ? -1 : zone;
-        else { cur_ = zone; queued_ = -1; }
+        queue(zone, roll);
       }
     } else if (type == 0x90 && e.d2 > 0 && e.d1 >= 36 && e.d1 < 36 + NT) {
       padMode.store(0, std::memory_order_relaxed);
@@ -372,12 +377,22 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
     for (int guard = 0; guard < 4096; guard++) {
       double t = nextAbs_ / 4.0 + ((nextAbs_ & 1) ? (m.swing - 50) / 50.0 * 0.25 : 0.0);
       if (t >= ppq1) break;
+      // a pattern asked for this very 16th: it starts here from its first step, whatever the other
+      // one was doing (asked a moment late: it comes in where it would be by now)
+      if (queued_ >= 0 && queuedAt_ >= 0 && nextAbs_ >= queuedAt_) {
+        cur_ = queued_;
+        curStep_ = mod(nextAbs_ - queuedAt_, m.pat[cur_].len);
+        loop_ = 0;
+        queued_ = queuedAt_ = -1;
+        std::memset(skip_, 0, sizeof skip_);
+      }
       int len = m.pat[cur_].len;
       if (curStep_ >= len) { curStep_ = 0; loop_++; }
       int off = std::max(0, std::min(n - 1, (int)std::floor((t - ppq0) / spp)));
       scheduleStep(curStep_, off, m, midiOut, spp);
-      // a new bank: the hub puts it in during the last step, so the loop starts with it
-      if (kitArmed_ && curStep_ == len - 1) {
+      // a new bank: the hub puts it in during the last step, so the loop (or the bar it was asked
+      // for) starts with it
+      if (kitArmed_ && (kitAt_ >= 0 ? nextAbs_ >= kitAt_ - 1 : curStep_ == len - 1)) {
         Event ev{Event::KIT_GO};
         if (events.push(ev)) kitArmed_ = false;
       }
@@ -387,7 +402,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
         curStep_ = 0;
         loop_++;
         std::memset(skip_, 0, sizeof skip_);
-        if (queued_ >= 0) { cur_ = queued_; queued_ = -1; loop_ = 0; }
+        if (queued_ >= 0 && queuedAt_ < 0) { cur_ = queued_; queued_ = -1; loop_ = 0; }
       }
     }
     expectPpq_ = ppq1;

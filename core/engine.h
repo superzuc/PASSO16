@@ -46,6 +46,7 @@ struct Cmd {
   float thr = 0;                 // REC_START: wait until the source goes over this level (0 = start now)
   int pre = 0;                   // REC_START with thr: frames kept from before the sound (pre-roll)
   int a = -1, b = -1;            // HIT: play only frames a..b of the track's sound, dry (sampler preview)
+  int64_t at = -1;               // KIT_ARM: the 16th of the project it has to be in for (-1 = the end of the loop)
 };
 
 // audio -> hub
@@ -65,6 +66,11 @@ class Engine {
   // in: optional side-chain input (may be null). Adds MIDI to send into midiOut.
   void process(const Transport& tr, const MidiIn* midi, int nMidi, const float* inL, const float* inR, float* outL,
                float* outR, int n, std::vector<MidiOut>* midiOut);
+
+  // "Change exactly there": the 16th note (from the start of the project) for the next pattern / bank
+  // asked by the host; -1 = at the end of the loop, as always. Audio thread, before process().
+  void setChangeAt(int64_t step16) { at_ = step16; }
+  int64_t changeAt() const { return at_; }
 
   TripleBuffer<Model> models;
   Spsc<Cmd, 256> cmds;
@@ -132,7 +138,11 @@ class Engine {
   int rrPos_[NT] = {};
   void retire(const Sample* s) { if (s && !s->builtin) retired_.push_back(const_cast<Sample*>(s)); }
   std::vector<Sample*> retired_;   // replaced samples waiting for their voices to end
-  bool kitArmed_ = false;          // a bank waits for the end of the loop (KIT_ARM -> KIT_GO)
+  bool kitArmed_ = false;          // a bank waits for the end of the loop (KIT_ARM -> KIT_GO)...
+  int64_t kitAt_ = -1;             // ...or for this 16th
+  int64_t at_ = -1;                // see setChangeAt
+  int64_t queuedAt_ = -1;          // the 16th queued_ starts on (-1 = the end of the loop)
+  void queue(int r, bool roll);    // go to pattern r: now if stopped, else at the end of the loop
   std::vector<Hit> hitsBlock_;
   std::vector<float> busL_, busR_, dlyL_, dlyR_, rvbL_, rvbR_;
   Delay delay_;
