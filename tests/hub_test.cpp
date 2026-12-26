@@ -484,7 +484,16 @@ int main() {
       for (int t = 0; t < 16; t++) { x->command("{\"c\":\"mute\",\"t\":" + std::to_string(t) + ",\"v\":0}"); x->command("{\"c\":\"solo\",\"t\":" + std::to_string(t) + ",\"v\":0}"); }
     }
     // both PASSO-16 run while waiting (as in a DAW), in about real time
-    auto wait = [&](int ms) { for (int i = 0; i < ms / 5 + 1; i++) { run(e, t1, 1); run(e2, t2, 1); std::this_thread::sleep_for(std::chrono::milliseconds(5)); } };
+    // by the clock, not by counting the sleeps: on Windows a 5 ms sleep can take 15
+    auto wait = [&](int ms) {
+      const double t0 = Engine::now();
+      int blocks = 0;
+      for (double el = 0; el < ms / 1000.0; el = Engine::now() - t0) {
+        for (; blocks <= el * 48000 / 256; blocks++) { run(e, t1, 1); run(e2, t2, 1); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      run(e, t1, 1); run(e2, t2, 1);
+    };
     auto tap = [&](int b) { lp.fakePress(b, true); lp.fakePress(b, false); wait(60); };
     auto lit = [&](int b) { auto c = lp.led(b); return (int)c.r + c.g + c.b; };
     auto on = [&](Engine& x, int p, int t, int s) { return x.models.front().pat[p].tr[t][s].on != 0; };
