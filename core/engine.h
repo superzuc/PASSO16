@@ -88,6 +88,9 @@ class Engine {
   // 0 = play (ch 1), 1 = select track (ch 2), 2 = mute (ch 3), 3 = solo (ch 4)
   std::atomic<int> padMode{0};
   std::atomic<double> tempo{120};
+  // the whole PASSO-16 muted (Launchpad: Stop/Solo/Mute): the sequencer goes on in time without
+  // playing; what is sounding fades out in 10 ms. Pads and previews still play.
+  std::atomic<bool> silent{false};
   // when the host last called process() (seconds, steady clock). Some hosts (REAPER with the
   // transport stopped, a track not armed) do not run the plug-in at all: the hub then answers
   // the page itself, so the interface keeps working.
@@ -150,6 +153,7 @@ class Engine {
 
   // sequencer
   bool wasRolling_ = false;
+  bool wasSilent_ = false;
   double expectPpq_ = -1;
   int64_t nextAbs_ = 0;        // next 16th to play, counted from the start of the project
   int curStep_ = 0;

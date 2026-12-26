@@ -294,12 +294,14 @@ bool Hub::start(int firstPort) {
   run_ = true;
   pumpThread_ = std::thread([this] { pump(); });
   inst_ = router().add(this, firstPort);
+  Launchpad::get().acquire();
   return port() > 0;
 }
 
 void Hub::stop() {
   if (!run_) return;
   router().remove(this);   // no request on it after this
+  Launchpad::get().release();
   run_ = false;
   if (pumpThread_.joinable()) pumpThread_.join();
   for (int t = 0; t < NT; t++) if (ledState_ >> t & 1) leds_.note(ledCh_, 36 + t, false);   // pads dark
@@ -321,6 +323,83 @@ std::vector<std::string> Hub::patternNames(int inst) {
   if (!l.h) return {};
   std::lock_guard<std::mutex> lk(l.h->namesMu_);
   return l.h->patNames_;
+}
+
+// ------------------------------------------------------------------ for the Launchpad
+std::vector<int> Hub::instances() {
+  std::lock_guard<std::mutex> lk(router().mu);
+  std::vector<int> v;
+  for (auto& e : router().hubs) v.push_back(e.n);
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+bool Hub::padView(int n, PadView& v) {
+  if (n <= 0) return false;
+  Lease l(n);
+  if (!l.h) return false;
+  Hub& h = *l.h;
+  Engine& e = h.eng_;
+  v.queued = e.queuedPattern.load();
+  v.pat = e.curPattern.load();
+  v.step = e.rolling.load() && e.processing() ? e.playStep.load() : -1;
+  v.mute = h.instMute_;
+  v.solo = h.instSolo_;
+  v.silent = e.silent;
+  v.bank = h.bankIdx_;
+  v.nbanks = (int)bankNames().size();
+  std::lock_guard<std::mutex> lk(h.mu_);
+  v.bankNext = h.pendingKit_ || h.bankBusy_ || h.bankReqSeq_.load() != h.bankDone_.load() ? h.bankReq_.load() : -1;
+  if (v.version == h.version_ && v.cachedPat == v.pat) return true;
+  const Model& m = h.M_;
+  v.version = h.version_;
+  v.npat = m.npat;
+  v.pat = std::max(0, std::min(m.npat - 1, v.pat));
+  v.cachedPat = v.pat;
+  v.len = m.pat[v.pat].len;
+  v.audible = 0;
+  const bool solo = anySolo(m);
+  for (int t = 0; t < NT; t++) {
+    if (audible(m, t, solo)) v.audible |= 1u << t;
+    v.on[t] = 0;
+    for (int s = 0; s < MAXS; s++) if (m.pat[v.pat].tr[t][s].on) v.on[t] |= 1ull << s;
+  }
+  for (int p = 0; p < NPAT; p++) {
+    v.filled[p] = false;
+    if (p < m.npat)
+      for (int t = 0; t < NT && !v.filled[p]; t++)
+        for (int s = 0; s < m.pat[p].len; s++) if (m.pat[p].tr[t][s].on) { v.filled[p] = true; break; }
+  }
+  return true;
+}
+
+void Hub::padCommand(int n, const std::string& json) { Lease l(n); if (l.h) l.h->command(json); }
+void Hub::padBank(int n, int index) { Lease l(n); if (l.h) l.h->requestBank(index); }
+
+void Hub::padMute(int n) {
+  Lease l(n);
+  if (!l.h) return;
+  if (l.h->instSolo_) l.h->instSolo_ = false;
+  else l.h->instMute_ = !l.h->instMute_;
+  updateSilent();
+}
+
+void Hub::padSolo(int n) {
+  for (int i : instances()) {
+    Lease l(i);
+    if (!l.h) continue;
+    if (i != n) { l.h->instSolo_ = false; continue; }
+    l.h->instSolo_ = !l.h->instSolo_;
+    if (l.h->instSolo_) l.h->instMute_ = false;
+  }
+  updateSilent();
+}
+
+void Hub::updateSilent() {
+  std::lock_guard<std::mutex> lk(router().mu);
+  bool solo = false;
+  for (auto& e : router().hubs) solo = solo || e.h->instSolo_;
+  for (auto& e : router().hubs) e.h->eng_.silent = e.h->instMute_ || (solo && !e.h->instSolo_);
 }
 
 void Hub::takeSnapshot(const Model& m, Snapshot& s) {
@@ -733,6 +812,8 @@ std::string Hub::pollJson() {
                 (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
                 eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load(),
                 eng_.padMode.load(), (int)eng_.processing());
+  o += std::string("\"im\":") + (instMute_ ? "1" : "0") + ",\"is\":" + (instSolo_ ? "1" : "0") + ",\"sil\":" +
+       (eng_.silent ? "1" : "0") + ",\"lp\":" + jsonStr(Launchpad::get().status()) + ",";
   return std::string(b) + o + "\"led\":" + jsonStr(led) + "}";
 }
 
@@ -903,6 +984,12 @@ std::string Hub::command(const std::string& body) {
   if (c == "midi" && validT(t)) {
     M_.trk[t].midiCh = (uint8_t)std::max(0, std::min(16, j["ch"].i(0)));
     M_.trk[t].midiNote = (uint8_t)std::max(0, std::min(127, j["note"].i(60)));
+    return ok();
+  }
+  if (c == "instMute") {   // the whole PASSO-16 (as Stop/Solo/Mute on the Launchpad)
+    instMute_ = v != 0;
+    if (!v) instSolo_ = false;
+    pub = false;
     return ok();
   }
   if (c == "fill") { M_.fill = (uint8_t)(v != 0); return ok(); }
@@ -1422,7 +1509,9 @@ void Hub::setBankName(const std::string& name) {
 void Hub::pumpBank() {
   uint32_t seq = bankReqSeq_.load();
   if (seq == bankDone_) return;
+  bankBusy_ = true;
   bankDone_ = seq;
+  struct Busy { std::atomic<bool>& b; ~Busy() { b = false; } } busy{bankBusy_};
   int req = bankReq_.load();
   const int64_t at = bankReqAt_.load();
   auto names = bankNames();

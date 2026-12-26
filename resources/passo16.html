@@ -153,6 +153,7 @@ dialog.wide{width:min(1180px,96vw)}
   <label class="fld">Swing <input id="swing" type="range" min="50" max="75"><output id="swo"></output></label>
   <button id="fill" class="tog" title="Attiva i trig con condizione Fill">Fill</button>
   <button id="rec" class="tog" title="Suona i pad mentre gira: i colpi vengono scritti negli step">Rec live</button>
+  <button id="imute" class="tog" title="Tutto questo PASSO-16 in mute (Stop/Solo/Mute sul Launchpad)">Mute</button>
   <label class="fld">Volume <input id="vol" type="range" min="0" max="100"><output id="volo"></output></label>
 </header>
 
@@ -201,6 +202,7 @@ dialog.wide{width:min(1180px,96vw)}
       <button id="padsel" class="tog" title="Suonando un pad del BeatStep selezioni la sua traccia: gli encoder la modificano subito">Il pad seleziona la traccia</button>
       <span class="lbl">BeatStep: pad = note 36–51, encoder = CC 20–35, manopola grande = pattern</span>
       <span class="lbl" id="bsmode"></span>
+      <span class="lbl" id="lpstat"></span>
     </div>
   </div>
   <div class="box" id="ctl">
@@ -238,6 +240,7 @@ dialog.wide{width:min(1180px,96vw)}
     <li>Round-robin: “+ suono…” aggiunge fino a 8 suoni alternativi alla traccia; ciclo = a turno, casuale = a caso. Ottimo per hat e snare meno “macchina”</li>
     <li>Volume generale: 80 = 0 dB, 100 = +6 dB, senza limitatore (controlla i meter della DAW). Velocity: 100 = colpo pieno, 127 = un po' più forte</li>
     <li>Livello: 100 = volume originale, 127 = +6 dB. Saturazione: scalda e spinge il suono. Tutti e due con p-lock</li>
+    <li>Launchpad Mini MK3: pad = 8 suoni × 8 step, ◄ ► pagina, ▲ ▼ PASSO-16, <b>Session</b> = pattern, <b>Drums</b> = banche, <b>Stop/Solo/Mute</b> = mute (tenuto 1 s: solo)</li>
     <li>Lunghezza 32/48/64: gli step oltre il 16 sono nelle pagine 2–4 (o frecce ← →). “Segui” fa scorrere la pagina con lo step che suona</li>
     <li><b>Campionatore…</b> (stile MPC): <i>Campiona</i> registra l'ingresso side-chain o l'uscita, anche partendo da solo sopra una soglia; <i>Modifica</i> ritaglia, normalizza, fade, reverse (Annulla modifica torna indietro); <i>Chop</i> trova i colpi (o una griglia, o tagli a mano) e mette ogni fetta su un pad</li>
     <li>Nel campionatore: rotella = zoom, Shift+rotella = scorri, Spazio = ascolta la selezione o la vista</li>
@@ -397,6 +400,8 @@ function renderLive(p){
   if(!p.live&&!p.host&&!idleTold){idleTold=1;status('La DAW è ferma e non fa girare il plugin: pattern e modifiche funzionano, ma per sentire i pad e Ascolta in REAPER arma la traccia (o attiva il monitor)')}
   if(p.live)idleTold=0;
   $('#bsmode').textContent='Pad: '+['suonano','selezionano la traccia','mute','solo'][p.mode||0]+' · '+(p.led||'');
+  $('#lpstat').textContent=p.lp||'';
+  {const b=$('#imute');b.classList.toggle('on',!!(p.im||p.is||p.sil));b.textContent=p.is?'Solo':p.im?'In mute':p.sil?'Zitto: un altro è in solo':'Mute'}
   $('#tempo').textContent=p.tempo.toFixed(2);$('#clock').textContent=p.host?'DAW in play':(p.roll?'play interno':'fermo');
   $('#play').classList.toggle('on',!!(S&&S.iplay));$('#play span').textContent=S&&S.iplay?'Stop':'Play';$('#pico').setAttribute('d',S&&S.iplay?'M2 2h10v10H2z':'M2 1l11 6-11 6z');
   document.querySelectorAll('#pats .sq').forEach((b,i)=>{b.classList.toggle('cur',i===p.pat);b.classList.toggle('q',i===p.q)});
@@ -504,6 +509,7 @@ $('#pcreate').onclick=()=>{const n=S.pats.length,copy=document.querySelector('in
   cmdGo({c:'patNew',v,from:copy?pi():-1});$('#pdlg').close();ss=-1;status('P'+(n+1)+(v?' · '+v:'')+' creato'+(poll.roll?': parte a fine giro':''))};
 $('#pdlg').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&e.target.closest('input')){e.preventDefault();$('#pcreate').click()}});
 $('#pdel').onclick=()=>{const i=pi(),t=ptag(i);cmdGo({c:'patDel',p:i});ss=-1;status(t+' eliminato (Ctrl+Z per tornare indietro)')};
+$('#imute').onclick=()=>cmdGo({c:'instMute',v:poll.im||poll.is?0:1});
 $('#pages').onclick=e=>{const b=e.target.closest('button');if(!b)return;pg=+b.dataset.i;renderAll()};
 $('#plen').onchange=e=>{pat().len=+e.target.value;cmd({c:'len',p:pi(),v:+e.target.value});renderAll()};
 $('#pcopy').onclick=()=>{cmd({c:'copy',p:pi()});S.clip=1;renderPats();status('Pattern P'+(pi()+1)+' copiato')};

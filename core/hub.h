@@ -13,6 +13,7 @@
 
 #include "engine.h"
 #include "json.h"
+#include "launchpad.h"
 #include "leds.h"
 
 namespace httplib { class Server; }
@@ -63,6 +64,15 @@ class Hub {
   int bankIndex() const { return bankIdx_.load(); }      // the bank in use, as "Banca" index
   uint32_t bankSeq() const { return bankSeq_.load(); }   // bumps when it changes
   std::vector<std::pair<int, int>> ledLog() { std::lock_guard<std::mutex> lk(mu_); return leds_.fakeSent; }   // tests
+
+  // For the Launchpad (one for every PASSO-16, see launchpad.h). n = number of the instance.
+  static std::vector<int> instances();                              // their numbers, in order
+  static bool padView(int n, PadView& v);                           // false: it is not there (any more)
+  static void padCommand(int n, const std::string& json);
+  static void padBank(int n, int index);                            // at the end of the loop
+  static void padMute(int n);                                       // on / off (in solo: solo off)
+  static void padSolo(int n);                                       // on / off; one solo at a time
+  static void updateSilent();                                       // mute + solo -> Engine::silent
 
  private:
   // an undo step: the head + only the steps in use (a whole Model is 3.7 MB)
@@ -130,7 +140,9 @@ class Hub {
   std::atomic<int> bankReq_{-1}, bankIdx_{0};
   std::atomic<int64_t> bankReqAt_{-1};
   std::atomic<uint32_t> bankReqSeq_{0};
-  uint32_t bankDone_ = 0;          // pump thread: the last request handled
+  std::atomic<uint32_t> bankDone_{0};   // the last request handled
+  std::atomic<bool> bankBusy_{false};   // reading its files
+  std::atomic<bool> instMute_{false}, instSolo_{false};   // the whole PASSO-16 (not saved with the project)
   std::string bankErr_;            // mu_: why the last "Banca" did not load
   std::atomic<uint32_t> bankSeq_{0};
   std::unique_ptr<Kit> pendingKit_;   // mu_: waiting for KIT_GO

@@ -189,7 +189,7 @@ void Engine::scheduleStep(int step, int offset, const Model& m, std::vector<Midi
     if (!g.on) continue;
     uint64_t bit = 1ull << step;
     if (skip_[t] & bit) { skip_[t] &= ~bit; continue; }
-    if (!audible(m, t, solo)) continue;
+    if (wasSilent_ || !audible(m, t, solo)) continue;
     if (!condPasses(g.cond, loop_, m.fill != 0)) continue;
     if (g.prob < 100 && rand01() * 100 >= g.prob) continue;
     hitsBlock_.push_back({offset, t, g, 1.f, true});
@@ -223,6 +223,13 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   const double tempoV = tr.tempo > 1 ? tr.tempo : 120;
   tempo.store(tempoV, std::memory_order_relaxed);
   hitsBlock_.clear();
+  if (const bool sl = silent.load(std::memory_order_relaxed); sl != wasSilent_) {
+    wasSilent_ = sl;
+    if (sl)
+      for (auto& vv : voice_)
+        for (auto& v : vv)
+          if (v.active && v.fadeStep <= 0) v.fadeStep = (float)(1.0 / (sr_ * 0.010));
+  }
 
   // commands from the hub
   Cmd c;

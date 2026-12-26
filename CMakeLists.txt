@@ -20,7 +20,7 @@ add_custom_command(
     COMMENT "Embedding passo16.html"
 )
 add_library(passo_core STATIC
-    core/engine.cpp core/model.cpp core/sounds.cpp core/wav.cpp core/hub.cpp core/leds.cpp core/sampler.cpp ${PAGE_CPP})
+    core/engine.cpp core/model.cpp core/sounds.cpp core/wav.cpp core/hub.cpp core/leds.cpp core/launchpad.cpp core/sampler.cpp ${PAGE_CPP})
 target_include_directories(passo_core PUBLIC core third_party/httplib)
 set_target_properties(passo_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(WIN32)

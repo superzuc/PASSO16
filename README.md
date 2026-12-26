@@ -2,7 +2,7 @@
 
 Un groovebox a 16 tracce in stile Digitakt, come plugin **strumento** VST3 per REAPER e Ableton
 Live su Windows. Segue il tempo e il play della DAW al campione, esce su una traccia della DAW
-(la registri, la mixi, la mandi negli in-ear come il resto) e si suona dal BeatStep.
+(la registri, la mixi, la mandi negli in-ear come il resto) e si suona dal BeatStep o dal Launchpad Mini MK3.
 Senza JUCE: VST3 SDK di Steinberg (licenza MIT dalla 3.8) e basta, come GL-8.
 
 ## Cosa fa
@@ -95,6 +95,26 @@ Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI cl
 una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep
 (REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
 riga Output del BeatStep). L'ingresso invece resta acceso. Lo stato si legge nel pannello.
+
+## Launchpad Mini MK3
+
+Un Launchpad solo comanda tutti i PASSO-16 del progetto. PASSO-16 lo apre da solo: sulle tracce non va
+impostato niente. Con il driver MIDI classico di Windows una porta si apre in un programma solo, quindi
+nella DAW la sua seconda porta va **spenta** (REAPER: Preferences → MIDI Devices, *MIDIIN2 (LPMiniMK3 MIDI)*
+e *MIDIOUT2 (LPMiniMK3 MIDI)* → Disable). Lo stato si legge in fondo al pannello, accanto al BeatStep.
+
+| Comando | Cosa fa |
+| --- | --- |
+| pad 8×8 | 8 suoni (righe, il primo in alto) × 8 step: accende / spegne lo step del pattern che suona. Bianco = sta suonando |
+| ◄ ► | pagina di 8 step (16 step = 2 pagine, 32 = 4…) |
+| ▲ ▼ | PASSO-16 precedente / successivo (ognuno ha il suo colore) |
+| **Session** | i pad diventano i pattern; ◄ ► (o un pad) cambiano pattern, a fine giro. Ripremi per tornare al ritmo |
+| **Drums** | i pad diventano le banche; ▲ ▼ (o un pad) cambiano banca, a fine giro. Ripremi per tornare al ritmo |
+| primo / secondo **>** a destra | suoni 1–8 / 9–16 |
+| **Stop/Solo/Mute** | un colpo = mute di questo PASSO-16 (e di nuovo per riaccenderlo); tenuto 1 secondo = solo. Rosso = mute, blu = solo, rosso scuro = zitto perché un altro è in solo |
+
+In mute il pattern continua a girare in silenzio, così rientra a tempo. Mute e solo non si salvano col
+progetto; si vedono e si tolgono anche dal pannello (pulsante *Mute* in alto).
 
 ## Campionatore (stile MPC)
 

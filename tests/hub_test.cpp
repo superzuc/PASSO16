@@ -470,6 +470,88 @@ int main() {
     CHECK(hp3->start(18092) && hp3->instance() == 2);
     hp3->stop();
   }
+  // Launchpad Mini MK3 (a pretend one): 8 sounds x 8 steps, arrows, Session, Drums, Stop/Solo/Mute
+  {
+    using LP = Launchpad;
+    LP& lp = LP::get();
+    auto ep2 = std::make_unique<Engine>(); Engine& e2 = *ep2; e2.prepare(48000, 256);
+    auto hp2 = std::make_unique<Hub>(e2); Hub& h2 = *hp2; h2.setSampleRate(48000); h2.start(18092);
+    Transport t1; t1.sampleRate = 48000; t1.tempo = 120; t1.ppqValid = true;
+    Transport t2 = t1;
+    h.command("{\"c\":\"instMute\",\"v\":0}");
+    for (auto* x : {&h, &h2}) {
+      x->command("{\"c\":\"pattern\",\"v\":0}"); x->command("{\"c\":\"clearPat\",\"p\":0}"); x->command("{\"c\":\"len\",\"p\":0,\"v\":32}");
+      for (int t = 0; t < 16; t++) { x->command("{\"c\":\"mute\",\"t\":" + std::to_string(t) + ",\"v\":0}"); x->command("{\"c\":\"solo\",\"t\":" + std::to_string(t) + ",\"v\":0}"); }
+    }
+    // both PASSO-16 run while waiting (as in a DAW), in about real time
+    auto wait = [&](int ms) { for (int i = 0; i < ms / 5 + 1; i++) { run(e, t1, 1); run(e2, t2, 1); std::this_thread::sleep_for(std::chrono::milliseconds(5)); } };
+    auto tap = [&](int b) { lp.fakePress(b, true); lp.fakePress(b, false); wait(60); };
+    auto lit = [&](int b) { auto c = lp.led(b); return (int)c.r + c.g + c.b; };
+    auto on = [&](Engine& x, int p, int t, int s) { return x.models.front().pat[p].tr[t][s].on != 0; };
+    wait(100);
+    CHECK(lp.status().find("non trovato") != std::string::npos);
+    LP::fakeDevice(true); wait(2300);
+    CHECK(lp.status() == "Launchpad collegato" && lp.selected() == 1);
+    // pads: the top row is sound 1, 8 steps
+    tap(81); CHECK(on(e, 0, 0, 0) && lit(81) > 100);
+    tap(88); CHECK(on(e, 0, 0, 7));
+    tap(11); CHECK(on(e, 0, 7, 0));
+    tap(81); CHECK(!on(e, 0, 0, 0) && lit(81) < 40);
+    // pages: 32 steps = 4
+    CHECK(lit(LP::LEFT) == 0 && lit(LP::RIGHT) > 0);
+    tap(LP::RIGHT); tap(LP::RIGHT); tap(LP::RIGHT); tap(LP::RIGHT);
+    CHECK(lit(LP::RIGHT) == 0 && lit(LP::LEFT) > 0);
+    tap(82); CHECK(on(e, 0, 0, 25));
+    // sounds 9-16
+    tap(LP::ARROW2); tap(82); CHECK(on(e, 0, 8, 25)); tap(LP::ARROW1);
+    // a shorter pattern: the page comes back to one that exists
+    h.command("{\"c\":\"len\",\"p\":0,\"v\":16}"); wait(60);
+    tap(81); CHECK(on(e, 0, 0, 8)); tap(LP::LEFT);
+    // down / up: the other PASSO-16, in its own colour
+    auto c1 = lp.led(88);
+    tap(LP::DOWN); CHECK(lp.selected() == 2 && lit(LP::DOWN) == 0 && lit(LP::UP) > 0);
+    tap(LP::DOWN); CHECK(lp.selected() == 2);
+    tap(88); CHECK(on(e2, 0, 0, 7) && lp.led(88) != c1);
+    // Session: left / right = pattern, up / down nothing
+    tap(LP::SESSION); CHECK(lit(LP::SESSION) > 300);
+    tap(LP::RIGHT); CHECK(e2.curPattern == 1 && e.curPattern == 0);
+    tap(LP::DOWN); tap(LP::UP); CHECK(lp.selected() == 2);
+    tap(LP::LEFT); tap(LP::LEFT); CHECK(e2.curPattern == 0);
+    tap(84); CHECK(e2.curPattern == 3 && !on(e2, 3, 0, 3)); tap(81);       // a pad = that pattern
+    // while it plays: at the end of the loop, and quick presses add up
+    t2.playing = true; t2.ppq = 0.1; wait(30);
+    lp.fakePress(LP::RIGHT, true); lp.fakePress(LP::RIGHT, false); lp.fakePress(LP::RIGHT, true); lp.fakePress(LP::RIGHT, false);
+    wait(40); CHECK(e2.curPattern == 0 && e2.queuedPattern == 2);
+    t2.ppq = 7.6; wait(300); CHECK(e2.curPattern == 2);
+    t2.playing = false; wait(20);
+    // Drums: up / down = bank
+    tap(LP::DRUMS); CHECK(lit(LP::SESSION) < 40 && lit(LP::DRUMS) > 300);
+    const int nb = (int)Hub::bankNames().size();
+    CHECK(nb > 2 && h2.bankIndex() == 0);
+    tap(LP::DOWN); wait(200); CHECK(h2.bankIndex() == 1);
+    tap(LP::LEFT); tap(LP::RIGHT); CHECK(e2.curPattern == 2);
+    tap(LP::UP); wait(200); CHECK(h2.bankIndex() == 0);
+    tap(LP::UP); wait(100); CHECK(h2.bankIndex() == 0);
+    tap(LP::DRUMS); CHECK(lit(LP::DRUMS) < 40);                            // back to the rhythm
+    // Stop/Solo/Mute: a press = mute this one, held 1 s = solo
+    tap(LP::STOP); CHECK(e2.silent && !e.silent && lp.led(LP::STOP).r == 127);
+    // muted: in time, no sound
+    h2.command("{\"c\":\"toggle\",\"p\":2,\"t\":0,\"s\":0}"); h2.command("{\"c\":\"toggle\",\"p\":2,\"t\":0,\"s\":4}");
+    e2.hits.exchange(0); t2.playing = true; t2.ppq = 0; wait(700); CHECK(e2.hits.exchange(0) == 0 && e2.playStep > 0);
+    tap(LP::STOP); CHECK(!e2.silent);
+    t2.ppq = 0; wait(100); CHECK(e2.hits.exchange(0) != 0); t2.playing = false; wait(20);
+    lp.fakePress(LP::STOP, true); wait(700); CHECK(!e.silent && !e2.silent);
+    wait(500); CHECK(e.silent && !e2.silent); lp.fakePress(LP::STOP, false); wait(60);
+    CHECK(e.silent && !e2.silent && h.pollJson().find("\"sil\":1") != std::string::npos && h2.pollJson().find("\"is\":1") != std::string::npos);
+    tap(LP::UP); CHECK(lp.selected() == 1 && lp.led(LP::STOP).r == 30);
+    lp.fakePress(LP::STOP, true); wait(1200); lp.fakePress(LP::STOP, false); wait(60);
+    CHECK(!e.silent && e2.silent);                                         // the solo moves here
+    tap(LP::STOP); CHECK(!e.silent && !e2.silent);
+    // the one it is on goes away while in solo: back to the other, nobody stays silent
+    tap(LP::DOWN); lp.fakePress(LP::STOP, true); wait(1200); lp.fakePress(LP::STOP, false); wait(60); CHECK(e.silent);
+    h2.stop(); wait(60); CHECK(lp.selected() == 1 && !e.silent);
+    LP::fakeDevice(false);
+  }
   h.stop();
   std::printf(fails ? "%d FAIL\n" : "hub ok\n", fails);
   std::fflush(stdout);
