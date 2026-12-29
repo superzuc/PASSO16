@@ -346,6 +346,7 @@ bool Hub::padView(int n, PadView& v) {
   v.mute = h.instMute_;
   v.solo = h.instSolo_;
   v.silent = e.silent;
+  v.locked = h.patLock_;
   v.bank = h.bankIdx_;
   v.nbanks = (int)bankNames().size();
   std::lock_guard<std::mutex> lk(h.mu_);
@@ -475,7 +476,7 @@ void Hub::pump() {
           }
           break;
         case Event::REC_TRIG:
-          if (validP(e.pat) && validT(e.t) && validS(e.s) && !trig(e.pat, e.t, e.s).on) {
+          if (!patLock_ && validP(e.pat) && validT(e.t) && validS(e.s) && !trig(e.pat, e.t, e.s).on) {
             pushUndo("rec", -1, -1);
             Trig& g = trig(e.pat, e.t, e.s);
             g = Trig();
@@ -484,7 +485,7 @@ void Hub::pump() {
           }
           break;
         case Event::CC_PARAM:
-          if (validT(e.t) && e.k >= 0 && e.k < NP) {
+          if (validT(e.t) && e.k >= 0 && e.k < NP && !(patLock_ && validS(e.s))) {
             pushUndo("cc", e.t, e.k);
             int v = clampParam(e.k, e.v);
             if (validS(e.s) && validP(e.pat)) {
@@ -717,11 +718,25 @@ bool Hub::readModel(const J& j, Model& m, std::string* names, std::string* paths
   return true;
 }
 
-std::string Hub::saveState() {
-  std::lock_guard<std::mutex> lk(mu_);
+std::string Hub::modelJson() {
   std::string o = "{\"passo16\":1,\"bank\":" + jsonStr(bank_) + ",";
   writeModel(o, true, true);
   return o + "}";
+}
+
+// the folder in use is the project itself (an older PASSO-16 opens it as before); the others follow
+std::string Hub::saveState() {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::string o = modelJson();
+  o.pop_back();
+  o += ",\"folders\":[";
+  for (size_t i = 0; i < folders_.size(); i++) {
+    const Folder& f = folders_[i];
+    o += std::string(i ? "," : "") + "{\"name\":" + jsonStr(f.name) + ",\"lock\":" + (f.lock ? "1" : "0");
+    if ((int)i == curF_) o += ",\"cur\":1}";
+    else o += ",\"pat\":" + std::to_string(f.pat) + ",\"data\":" + jsonStr(f.data) + "}";
+  }
+  return o + "]}";
 }
 
 void Hub::setRR(int t, int idx, Sample* s, const std::string& name, const std::string& path) {
@@ -739,45 +754,219 @@ void Hub::clearRR(int t) {
   for (int i = 0; i < NRR; i++) if (!rrName_[t][i].empty()) setRR(t, i, nullptr, "", "");
 }
 
-bool Hub::loadState(const std::string& json) {
-  J j;
-  if (!parseJson(json, j)) return false;
-  auto m = std::make_unique<Model>();
-  std::string names[NT], paths[NT];
-  if (!readModel(j, *m, names, paths)) return false;
-  // read the samples outside the lock (files can be big)
-  Sample* loaded[NT] = {};
-  Sample* rrLoaded[NT][NRR] = {};
-  std::string rrNames[NT][NRR], rrPaths[NT][NRR];
+Hub::Loaded::~Loaded() {
+  for (auto* x : smp) delete x;
+  for (auto& r : rr) for (auto* x : r) delete x;
+}
+
+// the samples are read outside the lock (files can be big)
+bool Hub::readState(const J& j, Loaded& l) {
+  l.m = std::make_unique<Model>();
+  if (!readModel(j, *l.m, l.names, l.paths)) return false;
+  l.bank = j["bank"].str("Interna");
   for (int t = 0; t < NT; t++) {
-    if (!paths[t].empty()) {
-      std::string d = readFile(paths[t]);
-      if (!d.empty()) loaded[t] = parseWav((const uint8_t*)d.data(), d.size());
+    if (!l.paths[t].empty()) {
+      std::string d = readFile(l.paths[t]);
+      if (!d.empty()) l.smp[t] = parseWav((const uint8_t*)d.data(), d.size());
     }
     const J& rr = j["tracks"][(size_t)t]["rr"];
     for (size_t i = 0; i < rr.size() && i < (size_t)NRR; i++) {
-      rrNames[t][i] = rr[i]["name"].str();
-      rrPaths[t][i] = rr[i]["path"].str();
-      std::string d = rrPaths[t][i].empty() ? std::string() : readFile(rrPaths[t][i]);
-      if (!d.empty()) rrLoaded[t][i] = parseWav((const uint8_t*)d.data(), d.size());
+      l.rrNames[t][i] = rr[i]["name"].str();
+      l.rrPaths[t][i] = rr[i]["path"].str();
+      std::string d = l.rrPaths[t][i].empty() ? std::string() : readFile(l.rrPaths[t][i]);
+      if (!d.empty()) l.rr[t][i] = parseWav((const uint8_t*)d.data(), d.size());
     }
   }
-  std::lock_guard<std::mutex> lk(mu_);
-  M_ = *m;
-  M_.reqSeq = eng_.models.front().reqSeq + 1;   // ask for pattern 1 again
-  M_.reqPattern = 0;
+  return true;
+}
+
+void Hub::applyState(Loaded& l) {
+  M_ = *l.m;
   for (int t = 0; t < NT; t++) {
-    if (loaded[t]) setSample(t, loaded[t], names[t], paths[t]);
+    if (l.smp[t]) { setSample(t, l.smp[t], l.names[t], l.paths[t]); l.smp[t] = nullptr; }
     else if (path_[t].size() || view_[t] != builtinSample(t)) setSample(t, nullptr, "", "");
     clearRR(t);
-    for (int i = 0; i < NRR; i++) if (rrLoaded[t][i]) setRR(t, i, rrLoaded[t][i], rrNames[t][i], rrPaths[t][i]);
+    for (int i = 0; i < NRR; i++)
+      if (l.rr[t][i]) { setRR(t, i, l.rr[t][i], l.rrNames[t][i], l.rrPaths[t][i]); l.rr[t][i] = nullptr; }
   }
   undo_.clear();
   pendingKit_.reset();
-  setBankName(j["bank"].str("Interna"));
+  setBankName(l.bank);
+}
+
+bool Hub::loadState(const std::string& json) {
+  J j;
+  if (!parseJson(json, j)) return false;
+  Loaded l;
+  if (!readState(j, l)) return false;
+  std::lock_guard<std::mutex> lk(mu_);
+  applyState(l);
+  M_.reqSeq = eng_.models.front().reqSeq + 1;   // ask for pattern 1 again
+  M_.reqPattern = 0;
+  // the folders (a project from before has none: one, with what is in it)
+  folders_.clear();
+  curF_ = -1;
+  const J& F = j["folders"];
+  for (size_t i = 0; i < F.size(); i++) {
+    Folder f;
+    f.name = F[i]["name"].str();
+    f.lock = F[i]["lock"].i(0) != 0;
+    f.pat = F[i]["pat"].i(0);
+    f.data = F[i]["data"].str();
+    const bool cur = F[i]["cur"].i(0) != 0;
+    if (f.name.empty() || folderIndex(f.name) >= 0 || (cur ? curF_ >= 0 : f.data.empty())) continue;
+    if (cur) curF_ = (int)folders_.size();
+    folders_.push_back(std::move(f));
+  }
+  if (curF_ < 0) {
+    std::string n = "Principale";
+    while (folderIndex(n) >= 0) n += " 2";
+    curF_ = (int)folders_.size();
+    folders_.push_back(Folder{n});
+  }
+  patLock_ = folders_[(size_t)curF_].lock;
   patternsChanged();
   publish();
   return true;
+}
+
+// ------------------------------------------------------------------ folders of patterns
+std::string Hub::folder() { std::lock_guard<std::mutex> lk(mu_); return folders_[(size_t)curF_].name; }
+
+int Hub::folderIndex(const std::string& name) const {
+  for (size_t i = 0; i < folders_.size(); i++) if (folders_[i].name == name) return (int)i;
+  return -1;
+}
+
+std::string Hub::folderGo(const std::string& name, bool copy) {
+  std::string data;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (folders_[(size_t)curF_].name == name) return "";
+    int i = folderIndex(name);
+    if (i >= 0) data = folders_[(size_t)i].data;
+  }
+  Loaded l;
+  if (!data.empty()) {
+    J j;
+    if (!parseJson(data, j) || !readState(j, l)) return "la cartella " + name + " non si legge";
+  }
+  std::lock_guard<std::mutex> lk(mu_);
+  const int was = eng_.curPattern.load();
+  folders_[(size_t)curF_].data = modelJson();   // put away as it is now
+  folders_[(size_t)curF_].pat = was;
+  int i = folderIndex(name);
+  if (i < 0) { i = (int)folders_.size(); folders_.push_back(Folder{name}); }
+  Folder& f = folders_[(size_t)i];
+  const uint32_t seq = M_.reqSeq;
+  if (l.m) {
+    const uint8_t playing = M_.internalPlay;
+    applyState(l);
+    M_.internalPlay = playing;
+    M_.reqPattern = f.pat;
+  } else {                                 // a new one: the same sounds, empty patterns (or a copy)
+    if (!copy) {
+      M_.npat = NPAT0;
+      for (int p = 0; p < NPAT0; p++) M_.pat[p] = Pattern();
+      M_.reqPattern = 0;
+    } else M_.reqPattern = was;
+    M_.selS = -1;
+    undo_.clear();
+    pendingKit_.reset();
+  }
+  f.data.clear();
+  curF_ = i;
+  patLock_ = f.lock;
+  M_.reqPattern = std::max(0, std::min(M_.npat - 1, M_.reqPattern));
+  M_.reqSeq = seq + 1;
+  M_.reqNow = 1;
+  if (!eng_.processing()) { eng_.curPattern.store(M_.reqPattern); eng_.queuedPattern.store(-1); }
+  patternsChanged();
+  publish();
+  return "";
+}
+
+std::string Hub::folderCommand(Hub& from, const std::string& c, const J& j) {
+  static std::mutex one;                   // one at a time, over all of them
+  std::lock_guard<std::mutex> lk1(one);
+  auto bad = [](const std::string& why) { return "{\"ok\":false,\"err\":" + jsonStr(why) + "}"; };
+  std::string cur, name = j["name"].str();
+  bool there;
+  size_t count;
+  {
+    char b[32];
+    copyName(b, sizeof b, name);
+    name = b;
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    std::lock_guard<std::mutex> lk(from.mu_);
+    cur = from.folders_[(size_t)from.curF_].name;
+    there = from.folderIndex(name) >= 0;
+    count = from.folders_.size();
+  }
+  std::vector<int> all = instances();
+  if (from.inst_ <= 0) return bad("PASSO-16 non attivo");
+  std::string err;
+  auto each = [&](const std::function<std::string(Hub&)>& f) {
+    for (int n : all) {
+      Lease l(n);
+      if (!l.h) continue;
+      std::string e = f(*l.h);
+      if (!e.empty()) err = e;
+    }
+  };
+  if (c == "folder" || c == "folderNew") {
+    if (name.empty()) return bad("scrivi un nome");
+    if (c == "folder" && !there) return bad("questa cartella non c'\xC3\xA8 pi\xC3\xB9");
+    if (c == "folderNew" && there) return bad("c'\xC3\xA8 gi\xC3\xA0 una cartella con questo nome");
+    if (c == "folderNew" && count >= 32) return bad("massimo 32 cartelle");
+    const bool copy = j["copy"].i(0) != 0;
+    each([&](Hub& h) { return h.folderGo(name, copy); });
+  } else if (c == "folderName") {
+    if (name.empty()) return bad("scrivi un nome");
+    if (name != cur && there) return bad("c'\xC3\xA8 gi\xC3\xA0 una cartella con questo nome");
+    each([&](Hub& h) {
+      std::lock_guard<std::mutex> lk(h.mu_);
+      int i = h.folderIndex(cur);
+      if (i >= 0 && h.folderIndex(name) < 0) { h.folders_[(size_t)i].name = name; h.version_++; }
+      return std::string();
+    });
+  } else if (c == "folderLock") {          // the one in use
+    const bool v = j["v"].i(0) != 0;
+    each([&](Hub& h) {
+      std::lock_guard<std::mutex> lk(h.mu_);
+      int i = h.folderIndex(cur);
+      if (i >= 0) {
+        h.folders_[(size_t)i].lock = v;
+        h.patLock_ = h.folders_[(size_t)h.curF_].lock;
+        if (v && h.patLock_) { h.M_.recLive = 0; h.M_.selS = -1; }
+        h.publish();
+      }
+      return std::string();
+    });
+  } else if (c == "folderDel") {           // the one in use: then the first of the others
+    if (count < 2) return bad("\xC3\xA8 l'unica cartella");
+    if (from.patLock_) return bad("la cartella \xC3\xA8 bloccata: prima sbloccala");
+    std::string to;
+    {
+      std::lock_guard<std::mutex> lk(from.mu_);
+      to = from.folders_[from.curF_ == 0 ? 1 : 0].name;
+    }
+    each([&](Hub& h) {
+      std::string e = h.folder() == cur ? h.folderGo(to, false) : std::string();
+      if (!e.empty()) return e;
+      std::lock_guard<std::mutex> lk(h.mu_);
+      int i = h.folderIndex(cur);
+      if (i >= 0 && i != h.curF_) {
+        h.folders_.erase(h.folders_.begin() + i);
+        if (h.curF_ > i) h.curF_--;
+        h.version_++;
+      }
+      return e;
+    });
+  } else return bad("comando sconosciuto");
+  if (!err.empty()) return bad(err);
+  std::lock_guard<std::mutex> lk(from.mu_);
+  return "{\"ok\":true,\"v\":" + std::to_string(from.version_) + "}";
 }
 
 std::string Hub::stateJson(bool full) {
@@ -785,6 +974,10 @@ std::string Hub::stateJson(bool full) {
   std::string o = "{\"v\":" + std::to_string(version_) + ",\"port\":" + std::to_string(port()) +
                   ",\"inst\":" + std::to_string(inst_) + ",\"track\":" + jsonStr(track_) +
                   ",\"build\":\"" __DATE__ " " __TIME__ "\",";   // which build is running (shown in the page)
+  o += "\"folder\":" + std::to_string(curF_) + ",\"locked\":" + (patLock_ ? "1" : "0") + ",\"folders\":[";
+  for (size_t i = 0; i < folders_.size(); i++)
+    o += std::string(i ? "," : "") + "{\"name\":" + jsonStr(folders_[i].name) + ",\"lock\":" + (folders_[i].lock ? "1" : "0") + "}";
+  o += "],";
   writeModel(o, false, full);
   o += ",\"params\":[";
   for (int k = 0; k < NP; k++) {
@@ -863,12 +1056,18 @@ std::string Hub::command(const std::string& body) {
   J j;
   if (!parseJson(body, j) || j.t != J::OBJ) return "{\"ok\":false,\"err\":\"json\"}";
   const std::string c = j["c"].str();
+  if (c.rfind("folder", 0) == 0) return folderCommand(*this, c, j);
   const int p = j["p"].i(0), t = j["t"].i(-1), s = j["s"].i(-1), k = j["k"].i(-1), v = j["v"].i(0);
   std::lock_guard<std::mutex> lk(mu_);
   bool pub = true;
   auto ok = [&]() { if (pub) publish(); return "{\"ok\":true,\"v\":" + std::to_string(version_) + "}"; };
   auto bad = [](const char* why) { return std::string("{\"ok\":false,\"err\":\"") + why + "\"}"; };
   const bool pts = validP(p) && validT(t) && validS(s);
+  if (patLock_)
+    for (const char* x : {"toggle", "clear", "lock", "unlock", "unlockAll", "prob", "cond", "len", "paste", "patNew", "patName",
+                          "patDel", "clearPat", "undo", "demo", "euclid", "import"})
+      if (c == x) return bad("cartella bloccata: i pattern non si possono cambiare");
+  if (patLock_ && c == "rec" && v) return bad("cartella bloccata: i pattern non si possono cambiare");
 
   if (c == "toggle" && pts) {
     pushUndo(c, t, s);
@@ -908,6 +1107,7 @@ std::string Hub::command(const std::string& body) {
   if (c == "pattern" && validP(v)) {
     M_.reqPattern = v;
     M_.reqSeq++;
+    M_.reqNow = 0;
     // the host is not running the plug-in (stopped transport): switch now for the page; the
     // engine does the same when it runs again (stopped = immediate)
     if (!eng_.processing()) { eng_.curPattern.store(v); eng_.queuedPattern.store(-1); }
@@ -943,6 +1143,7 @@ std::string Hub::command(const std::string& body) {
     M_.selS = -1;
     M_.reqPattern = n;
     M_.reqSeq++;
+    M_.reqNow = 0;
     if (!eng_.processing()) { eng_.curPattern.store(n); eng_.queuedPattern.store(-1); }
     return ok();
   }

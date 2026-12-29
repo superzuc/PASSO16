@@ -85,6 +85,23 @@ così il numero di un pattern non cambia mai e le scalette di GL-8 restano giust
 progetto di REAPER / Ableton; i progetti di prima si aprono con i loro 8. Il parametro Pattern prima aveva 8
 posizioni: un'automazione scritta allora sulla traccia va riscritta (scalette e Program Change no).
 
+### Cartelle di pattern
+
+Una **cartella** tiene i suoi pattern (con nomi e lunghezze) e i suoi suoni: banca, campioni, manopole, mute,
+swing. Per esempio *Liveset* per te e *Festa* per chi viene a suonare. Una sola è in uso; le altre restano nel
+progetto di REAPER / Ableton e non le tocca nessuno. Quando ci torni, ognuna riparte dal pattern su cui era.
+
+- **Cartella** (menu in alto nel pannello): si cambia da qui, subito e per tutti i PASSO-16 insieme. Dal
+  Launchpad e dalla DAW non si può.
+- **Nuova…**: vuota (stessi suoni di adesso) o copia di quella in uso.
+- **Blocca**: i pattern si suonano e si cambiano (P1, P2…) ma non si modificano, né dal pannello né da
+  Launchpad, BeatStep o rec live (sul Launchpad il pad diventa rosso). Suoni, banche, volumi e mute sì.
+- **Copia** / **Incolla** funzionano anche da una cartella all'altra.
+
+Le cartelle si salvano col progetto: salva dopo averle create. Un progetto di prima si apre con una cartella
+sola, *Principale*. Pattern (parametro, Program Change, scaletta di GL-8) vuol dire sempre quelli della
+cartella in uso.
+
 Anche la **banca** si cambia dalla DAW: il parametro **Banca** (0 = Interna, poi le cartelle di
 `Documenti/PASSO-16/banche` in ordine alfabetico, come nel pannello; in REAPER il valore mostra il nome).
 PASSO-16 legge la banca in sottofondo e la mette alla fine del giro (subito se è fermo), quindi il

@@ -36,6 +36,7 @@ struct PadView {
   bool filled[NPAT] = {};     // patterns with something in
   int bank = 0, bankNext = -1, nbanks = 1;
   bool mute = false, solo = false, silent = false;
+  bool locked = false;        // the folder is locked: its steps cannot be changed
   uint32_t version = 0;       // on / filled are read again only when it changes
   int cachedPat = -1;
 };
@@ -99,6 +100,8 @@ class Launchpad {
   double askPatAt_ = 0, askBankAt_ = 0;
   double stopAt_ = 0;                     // Stop/Solo/Mute held since (0 = no)
   int stopInst_ = 0;
+  int denyPad_ = 0;                       // a step pressed in a locked folder: red for a moment
+  double denyUntil_ = 0;
   double retryAt_ = 0, fullAt_ = 0;
 
   friend struct Port;

@@ -470,6 +470,86 @@ int main() {
     CHECK(hp3->start(18092) && hp3->instance() == 2);
     hp3->stop();
   }
+  // folders of patterns: Liveset and Festa, on two PASSO-16 together
+  {
+    auto ep2 = std::make_unique<Engine>(); Engine& e2 = *ep2; e2.prepare(48000, 256);
+    auto hp2 = std::make_unique<Hub>(e2); Hub& h2 = *hp2; h2.setSampleRate(48000); h2.start(18092);
+    Transport t2; t2.sampleRate = 48000; t2.tempo = 120; t2.ppqValid = true;
+    auto cmd = [&](Hub& x, const std::string& c) { bool ok = x.command(c).find("\"ok\":true") != std::string::npos; run(e, tr, 2); run(e2, t2, 2); return ok; };
+    auto on = [&](Engine& x, int p, int t, int s) { return x.models.front().pat[p].tr[t][s].on != 0; };
+    auto has = [&](Hub& x, const char* what) { return x.stateJson().find(what) != std::string::npos; };
+    tr.playing = false; run(e, tr, 1);
+    CHECK(h.folder() == "Principale" && !h.patLocked());
+    CHECK(cmd(h, "{\"c\":\"folderName\",\"name\":\"Liveset \\\"26\\\" \xC3\xA8\"}"));
+    CHECK(h.folder() == "Liveset \"26\" \xC3\xA8" && h2.folder() == h.folder());
+    // the liveset: a step with a p-lock, a tenth pattern with a name, a long one, a sound of its own, a level
+    cmd(h, "{\"c\":\"clearPat\",\"p\":0}"); cmd(h, "{\"c\":\"toggle\",\"p\":0,\"t\":2,\"s\":7}"); cmd(h, "{\"c\":\"lock\",\"p\":0,\"t\":2,\"s\":7,\"k\":0,\"v\":5}");
+    while (e.models.front().npat < 10) CHECK(cmd(h, "{\"c\":\"patNew\",\"v\":\"Strofa\"}"));
+    cmd(h, "{\"c\":\"len\",\"p\":9,\"v\":64}"); cmd(h, "{\"c\":\"toggle\",\"p\":9,\"t\":0,\"s\":63}"); cmd(h, "{\"c\":\"patName\",\"p\":9,\"v\":\"Coda\"}");
+    Sample sm; sm.sr = 44100; sm.L.assign(1234, 0.3f); auto w = writeWavFloat(sm);
+    h.loadSampleWav(3, "mio", std::string(w.begin(), w.end())); cmd(h, "{\"c\":\"param\",\"t\":3,\"k\":6,\"v\":77}");
+    cmd(h2, "{\"c\":\"toggle\",\"p\":1,\"t\":5,\"s\":5}"); cmd(h2, "{\"c\":\"pattern\",\"v\":1}");
+    cmd(h, "{\"c\":\"pattern\",\"v\":9}"); CHECK(e.curPattern == 9 && e2.curPattern == 1);
+    // every pattern with every step, as text
+    auto pats = [](Hub& x) { std::string a = x.stateJson(true); size_t i = a.find("\"pats\":["); return a.substr(i, a.find("\"params\":[") - i); };
+    const std::string pats1 = pats(h), pats2 = pats(h2);
+    CHECK(pats1.size() > 300 && pats1.find("Coda") != std::string::npos);
+    // a new folder: everywhere, empty, same sounds
+    CHECK(cmd(h, "{\"c\":\"folderNew\",\"name\":\"Festa\"}"));
+    CHECK(h.folder() == "Festa" && h2.folder() == "Festa" && e.curPattern == 0 && e2.curPattern == 0);
+    CHECK(e.models.front().npat == 8 && !on(e, 0, 2, 7) && !on(e2, 1, 5, 5) && e.sampleFrames[3] == 1234);
+    CHECK(!cmd(h, "{\"c\":\"folderNew\",\"name\":\"Festa\"}") && !cmd(h, "{\"c\":\"folderNew\",\"name\":\"  \"}") && !cmd(h, "{\"c\":\"folder\",\"name\":\"boh\"}"));
+    cmd(h, "{\"c\":\"undo\"}"); CHECK(!on(e, 0, 2, 7));       // Ctrl+Z does not bring the other folder's back
+    // the party: they touch everything
+    cmd(h, "{\"c\":\"toggle\",\"p\":0,\"t\":0,\"s\":0}"); cmd(h, "{\"c\":\"builtin\",\"t\":3}"); cmd(h, "{\"c\":\"param\",\"t\":3,\"k\":6,\"v\":1}"); cmd(h, "{\"c\":\"mute\",\"t\":0,\"v\":1}");
+    cmd(h2, "{\"c\":\"euclid\",\"p\":1,\"t\":5,\"k\":16,\"r\":0}");
+    CHECK(e.sampleFrames[3] != 1234);
+    // saved like this, opened again: both folders are there
+    const std::string saved = h.saveState();
+    CHECK(h.loadState(saved)); run(e, tr, 2);
+    CHECK(h.folder() == "Festa" && on(e, 0, 0, 0) && has(h, "\"folders\":[{\"name\":\"Liveset \\\"26\\\" \xC3\xA8\",\"lock\":0},{\"name\":\"Festa\",\"lock\":0}]"));
+    // back to the liveset (asked on the second one): as it was, sounds too, on the pattern of then
+    CHECK(cmd(h2, "{\"c\":\"folder\",\"name\":\"Liveset \\\"26\\\" \xC3\xA8\"}"));
+    CHECK(h.folder() != "Festa" && e.curPattern == 9 && e2.curPattern == 1);
+    CHECK(pats(h) == pats1 && pats(h2) == pats2);
+    CHECK(e.sampleFrames[3] == 1234 && e.models.front().trk[3].p[6] == 77 && !e.models.front().trk[0].mute);
+    CHECK(e.models.front().pat[0].tr[2][7].locked(0) && e.models.front().pat[9].len == 64 && Hub::patternNames(1).back() == "P10 \xC2\xB7 Coda");
+    // locked: it plays, it does not change
+    CHECK(cmd(h, "{\"c\":\"folderLock\",\"v\":1}") && h.patLocked() && h2.patLocked());
+    for (const char* c : {"{\"c\":\"toggle\",\"p\":0,\"t\":2,\"s\":7}", "{\"c\":\"clearPat\",\"p\":0}", "{\"c\":\"undo\"}", "{\"c\":\"patDel\",\"p\":9}", "{\"c\":\"len\",\"p\":0,\"v\":32}",
+                          "{\"c\":\"rec\",\"v\":1}", "{\"c\":\"demo\"}", "{\"c\":\"folderDel\"}", "{\"c\":\"lock\",\"p\":0,\"t\":1,\"s\":1,\"k\":0,\"v\":1}"})
+      CHECK(!cmd(h, c));
+    CHECK(pats(h) == pats1);
+    CHECK(cmd(h, "{\"c\":\"pattern\",\"v\":2}") && e.curPattern == 2 && cmd(h, "{\"c\":\"mute\",\"t\":1,\"v\":1}") && cmd(h, "{\"c\":\"mute\",\"t\":1,\"v\":0}"));
+    CHECK(cmd(h, "{\"c\":\"copy\",\"p\":0}"));                   // copied from here into the other folder
+    // the Launchpad: a step in a locked folder = red, nothing changes
+    {
+      Launchpad& lp = Launchpad::get(); CHECK(lp.status().find("non trovato") != std::string::npos); Launchpad::fakeDevice(true);
+      for (int i = 0; i < 300 && lp.status() != "Launchpad collegato"; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      auto nap = [&](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); run(e, tr, 1); };
+      nap(100); lp.fakePress(83, true); lp.fakePress(83, false); nap(100);
+      auto c = lp.led(83); CHECK(lp.selected() == 1 && c.r == 127 && c.g == 0 && !on(e, 2, 0, 2));
+      cmd(h, "{\"c\":\"folder\",\"name\":\"Festa\"}"); CHECK(!h.patLocked()); nap(400);
+      const bool b0 = on(e, 0, 0, 2); lp.fakePress(83, true); lp.fakePress(83, false); nap(150); run(e, tr, 1); CHECK(on(e, 0, 0, 2) != b0);
+      Launchpad::fakeDevice(false);
+    }
+    CHECK(cmd(h, "{\"c\":\"paste\",\"p\":4}") && on(e, 4, 2, 7));
+    // while it plays: the other folder comes in at once
+    tr.playing = true; tr.ppq = 0; run(e, tr, 20); CHECK(e.playStep >= 0);
+    cmd(h, "{\"c\":\"folder\",\"name\":\"Liveset \\\"26\\\" \xC3\xA8\"}"); CHECK(e.curPattern == 2 && e.queuedPattern == -1); run(e, tr, 200);
+    cmd(h, "{\"c\":\"pattern\",\"v\":0}"); CHECK(e.curPattern == 2 && e.queuedPattern == 0);   // a pattern still waits for the end of the loop
+    tr.playing = false; run(e, tr, 2);
+    // a PASSO-16 added later does not have the folder: it makes it
+    { auto ep3 = std::make_unique<Engine>(); ep3->prepare(48000, 256); auto hp3 = std::make_unique<Hub>(*ep3); hp3->start(18092);
+      CHECK(cmd(h, "{\"c\":\"folder\",\"name\":\"Festa\"}") && hp3->folder() == "Festa"); hp3->stop(); }
+    // away with it: back to the other one
+    CHECK(cmd(h, "{\"c\":\"folderDel\"}") && h.folder() != "Festa" && h2.folder() == h.folder() && !has(h, "Festa") && !has(h2, "Festa"));
+    CHECK(!cmd(h, "{\"c\":\"folderDel\"}"));
+    CHECK(cmd(h, "{\"c\":\"folderLock\",\"v\":0}") && cmd(h, "{\"c\":\"toggle\",\"p\":0,\"t\":2,\"s\":7}") && !on(e, 0, 2, 7));
+    // a project from before the folders
+    { std::string old = h.saveState(); old = old.substr(0, old.find(",\"folders\":[")) + "}"; CHECK(h.loadState(old) && h.folder() == "Principale" && !h.patLocked()); }
+    h2.stop();
+  }
   // Launchpad Mini MK3 (a pretend one): 8 sounds x 8 steps, arrows, Session, Drums, Stop/Solo/Mute
   {
     using LP = Launchpad;
@@ -498,7 +578,6 @@ int main() {
     auto lit = [&](int b) { auto c = lp.led(b); return (int)c.r + c.g + c.b; };
     auto on = [&](Engine& x, int p, int t, int s) { return x.models.front().pat[p].tr[t][s].on != 0; };
     wait(100);
-    CHECK(lp.status().find("non trovato") != std::string::npos);
     LP::fakeDevice(true); wait(2300);
     CHECK(lp.status() == "Launchpad collegato" && lp.selected() == 1);
     // pads: the top row is sound 1, 8 steps

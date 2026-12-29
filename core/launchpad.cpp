@@ -275,7 +275,8 @@ void Launchpad::press(int b, bool down) {
   else if (section_ == BANKS) goBank(row * 8 + col);
   else {
     const int s = page_ * 8 + col;
-    if (s < view_.len)
+    if (s < view_.len && view_.locked) { denyPad_ = b; denyUntil_ = nowSec() + 0.25; }
+    else if (s < view_.len)
       Hub::padCommand(inst_, "{\"c\":\"toggle\",\"p\":" + std::to_string(view_.pat) + ",\"t\":" +
                                  std::to_string(half_ * 8 + row) + ",\"s\":" + std::to_string(s) + "}");
   }
@@ -308,6 +309,7 @@ void Launchpad::draw() {
         want_[padAt(row, col)] = on ? (here && aud ? kWhite : dim(c, aud ? 100 : 12)) : here ? kPlay : col % 4 ? kStep : kBeat;
       }
     }
+    if (denyPad_ && t < denyUntil_) want_[denyPad_] = {127, 0, 0};
     want_[LEFT] = page_ > 0 ? c : kOff;
     want_[RIGHT] = page_ < v.len / 8 - 1 ? c : kOff;
     want_[UP] = neighbour(-1) ? c : kOff;

@@ -44,8 +44,9 @@ input[type=range]{accent-color:var(--acc);width:110px}
 .pats{display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-height:132px;overflow-y:auto;flex:1 1 320px;padding:2px}
 .pats .sq{width:auto;min-width:40px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;max-width:220px}
 .pats .sq i{font-style:normal;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.locked .cell{cursor:not-allowed}#fdlg p{margin:6px 0}#fdm{color:var(--acc)}
 .patbar{align-items:flex-start}.patbar .grp{flex:0 0 auto}#pname{width:170px}
-#pdlg label{display:flex;gap:8px;align-items:center;margin:8px 0}
+#pdlg label,#fdlg label{display:flex;gap:8px;align-items:center;margin:8px 0}
 .sq.has::after{content:"";position:absolute;top:4px;right:4px;width:5px;height:5px;border-radius:50%;background:var(--acc)}
 .sq.q{animation:blink .5s steps(2) infinite}.sq.play{box-shadow:inset 0 -3px 0 var(--acc)}
 @keyframes blink{50%{background:var(--acc);color:#fff}}
@@ -157,6 +158,11 @@ dialog.wide{width:min(1180px,96vw)}
   <label class="fld">Volume <input id="vol" type="range" min="0" max="100"><output id="volo"></output></label>
 </header>
 
+<section class="row2" id="foldbar">
+  <div class="grp"><span class="lbl">Cartella</span><select id="fold" aria-label="Cartella dei pattern"></select>
+    <button id="fnew">Nuova…</button><button id="fren">Rinomina…</button><button id="flock" class="tog" title="Bloccata: i pattern si suonano ma non si possono cambiare, nemmeno dal Launchpad">Blocca</button><button id="fdel">Elimina…</button></div>
+  <span class="lbl" id="fhint">vale per tutti i PASSO-16 del progetto</span>
+</section>
 <section class="row2 patbar">
   <span class="lbl" style="line-height:40px">Pattern</span><div class="pats" id="pats"></div>
   <div class="grp"><input id="pname" type="text" maxlength="28" placeholder="nome del pattern" aria-label="Nome del pattern"><button id="pnew">+ Nuovo…</button><button id="pdel" title="Toglie l'ultimo pattern (dal P9 in su). Ctrl+Z per tornare indietro">Elimina</button></div>
@@ -240,6 +246,7 @@ dialog.wide{width:min(1180px,96vw)}
     <li>Round-robin: “+ suono…” aggiunge fino a 8 suoni alternativi alla traccia; ciclo = a turno, casuale = a caso. Ottimo per hat e snare meno “macchina”</li>
     <li>Volume generale: 80 = 0 dB, 100 = +6 dB, senza limitatore (controlla i meter della DAW). Velocity: 100 = colpo pieno, 127 = un po' più forte</li>
     <li>Livello: 100 = volume originale, 127 = +6 dB. Saturazione: scalda e spinge il suono. Tutti e due con p-lock</li>
+    <li><b>Cartelle</b>: ognuna ha i suoi pattern e i suoi suoni, e si cambia solo da qui (dal Launchpad no). Quella che non è in uso non la tocca nessuno; <b>Blocca</b> protegge i pattern anche di quella in uso</li>
     <li>Launchpad Mini MK3: pad = 8 suoni × 8 step, ◄ ► pagina, ▲ ▼ PASSO-16, <b>Session</b> = pattern, <b>Drums</b> = banche, <b>Stop/Solo/Mute</b> = mute (tenuto 1 s: solo)</li>
     <li>Lunghezza 32/48/64: gli step oltre il 16 sono nelle pagine 2–4 (o frecce ← →). “Segui” fa scorrere la pagina con lo step che suona</li>
     <li><b>Campionatore…</b> (stile MPC): <i>Campiona</i> registra l'ingresso side-chain o l'uscita, anche partendo da solo sopra una soglia; <i>Modifica</i> ritaglia, normalizza, fade, reverse (Annulla modifica torna indietro); <i>Chop</i> trova i colpi (o una griglia, o tagli a mano) e mette ogni fetta su un pad</li>
@@ -313,6 +320,15 @@ dialog.wide{width:min(1180px,96vw)}
   </div>
   <p id="smsg" aria-live="polite"></p>
 </dialog>
+<dialog id="fdlg">
+  <h2 id="fdt"></h2>
+  <p id="fdp"></p>
+  <label id="fdnl">Nome <input id="fdn" type="text" maxlength="28" placeholder="es. Liveset, Festa"></label>
+  <label class="fdnew"><input type="radio" name="ffrom" value="0" checked> Vuota (stessi suoni di adesso, pattern vuoti)</label>
+  <label class="fdnew"><input type="radio" name="ffrom" value="1"> <span id="fdc"></span></label>
+  <p id="fdm" aria-live="polite"></p>
+  <div class="btns"><button id="fdok"></button><button id="fdno">Annulla</button></div>
+</dialog>
 <dialog id="pdlg">
   <h2>Nuovo pattern</h2>
   <label>Nome <input id="pnn" type="text" maxlength="28" placeholder="es. Strofa, Ritornello, Fill lungo"></label>
@@ -352,7 +368,10 @@ async function loadInsts(){try{const r=await fetch('/api/instances');if(!r.ok)re
 const sendQ=[];let sending=false;
 // every local change bumps editSeq: a state fetched before it is stale and must not overwrite the page
 let editSeq=0,lastEdit=0;
-function cmd(o){editSeq++;lastEdit=Date.now();sendQ.push(o);if(!sending)flush()}
+// a locked folder: nothing that changes the patterns leaves the page, and what was drawn goes back
+const PATCMD=new Set(['toggle','clear','lock','unlock','unlockAll','prob','cond','len','paste','patNew','patName','patDel','clearPat','undo','demo','euclid','import']);
+function cmd(o){if(S&&S.locked&&(PATCMD.has(o.c)||o.c==='rec'&&o.v)){status('Cartella “'+S.folders[S.folder].name+'” bloccata: i pattern non si toccano. Per cambiarli premi Sblocca, o scegli un\'altra cartella');lastEdit=0;lastV=-1;return}
+  editSeq++;lastEdit=Date.now();sendQ.push(o);if(!sending)flush()}
 // going to another pattern is not an edit to protect: its steps are wanted right away
 function cmdGo(o){cmd(o);lastEdit=0}
 const busy=()=>sendQ.length||sending||Object.keys(throttle).length||Date.now()-lastEdit<300;
@@ -417,6 +436,7 @@ grid.addEventListener('pointerdown',e=>{if(!S||pat().miss)return;
   const c=e.target.closest('.cell');if(!c)return;
   const t=+c.dataset.t,s=pg*16+(+c.dataset.c);if(s>=pat().len)return;
   if(e.shiftKey||e.button===2){st=t;ss=(ss===s&&e.button!==2)?-1:s;cmd({c:'select',t:st,s:ss});renderAll();return}
+  if(S.locked){cmd({c:'toggle'});return}
   const g=getTrig(t,s);setTrigLocal(t,s,g?null:[t,s,100,0,[]]);if(!g&&ss===s)ss=-1;if(g&&ss===s)ss=-1;
   cmd({c:'toggle',p:pi(),t,s});if(st!==t){st=t;ss=-1;cmd({c:'select',t,s:-1})}renderAll()});
 ['dragover','dragenter'].forEach(ev=>grid.addEventListener(ev,e=>{if(e.target.closest('.th'))e.preventDefault()}));
@@ -490,7 +510,7 @@ function renderPats(){const box=$('#pats'),y=box.scrollTop;box.innerHTML=S.pats.
   const n=pat().len/16;if(pg>=n)pg=0;$('#pages').innerHTML=[0,1,2,3].map(i=>`<button class="sq${i===pg?' cur':''}" data-i="${i}"${i>=n?' disabled':''}>${i+1}</button>`).join('');
   $('#plen').value=pat().len;$('#ppaste').disabled=!S.clip;$('#undo').disabled=!S.undo}
 function renderTop(){if(document.activeElement!==$('#bank')&&S.bank&&$('#bank').value!==S.bank){if(![...$('#bank').options].some(o=>o.value===S.bank))loadBanks();else $('#bank').value=S.bank}$('#padsel').classList.toggle('on',!!S.padSel);$('#swing').value=S.swing;$('#swo').textContent=S.swing+'%';$('#vol').value=S.vol;$('#volo').textContent=volDb(S.vol);$('#fill').classList.toggle('on',!!S.fill);$('#rec').classList.toggle('on',!!S.recLive)}
-function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll);samplerSync()}
+function renderAll(){if(!S)return;if(ss>=pat().len)ss=-1;renderTop();renderPats();renderFold();renderGrid();renderKnobs();renderStep();renderTrack();fetchWave();drawWave();renderLive(poll);samplerSync()}
 
 $('#play').onclick=()=>{if(!S)return;S.iplay=S.iplay?0:1;cmd({c:'iplay',v:S.iplay});if(S.iplay&&poll.host)status('La DAW è già in play: PASSO-16 segue lei');renderLive(poll)};
 $('#swing').oninput=e=>{S.swing=+e.target.value;$('#swo').textContent=S.swing+'%';cmdThrottled('sw',{c:'swing',v:S.swing})};
@@ -509,6 +529,26 @@ $('#pcreate').onclick=()=>{const n=S.pats.length,copy=document.querySelector('in
   cmdGo({c:'patNew',v,from:copy?pi():-1});$('#pdlg').close();ss=-1;status('P'+(n+1)+(v?' · '+v:'')+' creato'+(poll.roll?': parte a fine giro':''))};
 $('#pdlg').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&e.target.closest('input')){e.preventDefault();$('#pcreate').click()}});
 $('#pdel').onclick=()=>{const i=pi(),t=ptag(i);cmdGo({c:'patDel',p:i});ss=-1;status(t+' eliminato (Ctrl+Z per tornare indietro)')};
+/* ---------- cartelle di pattern ---------- */
+function renderFold(){const F=S.folders||[],sel=$('#fold');
+  if(document.activeElement!==sel||sel.options.length!==F.length){sel.innerHTML='';F.forEach(f=>{const o=document.createElement('option');o.value=f.name;o.textContent=f.name+(f.lock?' · bloccata':'');sel.appendChild(o)})}
+  if(F[S.folder])sel.value=F[S.folder].name;
+  const b=$('#flock');b.classList.toggle('on',!!S.locked);b.textContent=S.locked?'Sblocca':'Blocca';$('#fdel').disabled=F.length<2||!!S.locked;
+  document.body.classList.toggle('locked',!!S.locked);
+  ['#pname','#plen','#pclear','#rec','#ek','#er'].forEach(x=>{$(x).disabled=!!S.locked});if(S.locked)['#pnew','#pdel','#ppaste','#undo'].forEach(x=>{$(x).disabled=true})}
+async function foldCmd(o,ok){try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify(o)});if(!r.ok)return r.err;ss=-1;pg=0;lastV=-1;seenPat=-1;waveFor='';status(ok);return''}catch(e){return'plugin non raggiungibile'}}
+$('#fold').onchange=async e=>{const n=e.target.value;e.target.blur();const er=await foldCmd({c:'folder',name:n},'Cartella “'+n+'”');if(er){status(er);renderFold()}};
+$('#flock').onclick=async()=>{const v=S.locked?0:1,er=await foldCmd({c:'folderLock',v},v?'Bloccata: i pattern si suonano ma non si cambiano. Suoni, volumi e mute sì':'Sbloccata: ora i pattern si possono cambiare');if(er)status(er)};
+let fdMode='new';
+function openFold(m){const cur=S.folders[S.folder].name;fdMode=m;$('#fdt').textContent={new:'Nuova cartella',ren:'Rinomina la cartella',del:'Eliminare “'+cur+'”?'}[m];
+  $('#fdp').textContent={new:'“'+cur+'” resta com\'è adesso, con i suoi pattern e i suoi suoni.',ren:'',del:'Si perdono i suoi pattern in tutti i PASSO-16 del progetto. Non si torna indietro con Ctrl+Z.'}[m];
+  $('#fdnl').hidden=m==='del';document.querySelectorAll('.fdnew').forEach(x=>x.hidden=m!=='new');$('#fdc').textContent='Copia di “'+cur+'”';document.querySelector('input[name=ffrom][value="0"]').checked=true;
+  $('#fdn').value=m==='ren'?cur:'';$('#fdm').textContent='';$('#fdok').textContent={new:'Crea',ren:'Rinomina',del:'Elimina'}[m];$('#fdlg').showModal();if(m!=='del')$('#fdn').focus()}
+$('#fnew').onclick=()=>openFold('new');$('#fren').onclick=()=>openFold('ren');$('#fdel').onclick=()=>openFold('del');$('#fdno').onclick=()=>$('#fdlg').close();
+$('#fdok').onclick=async()=>{const n=$('#fdn').value.trim();$('#fdok').disabled=true;
+  const er=await foldCmd(fdMode==='new'?{c:'folderNew',name:n,copy:document.querySelector('input[name=ffrom]:checked').value==='1'?1:0}:fdMode==='ren'?{c:'folderName',name:n}:{c:'folderDel'},{new:'Cartella “'+n+'” creata: ora sei qui',ren:'Rinominata',del:'Cartella eliminata'}[fdMode]);
+  $('#fdok').disabled=false;if(er)$('#fdm').textContent=er;else $('#fdlg').close()};
+$('#fdlg').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&e.target.closest('input')){e.preventDefault();$('#fdok').click()}});
 $('#imute').onclick=()=>cmdGo({c:'instMute',v:poll.im||poll.is?0:1});
 $('#pages').onclick=e=>{const b=e.target.closest('button');if(!b)return;pg=+b.dataset.i;renderAll()};
 $('#plen').onchange=e=>{pat().len=+e.target.value;cmd({c:'len',p:pi(),v:+e.target.value});renderAll()};

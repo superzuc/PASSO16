@@ -294,7 +294,7 @@ void Engine::process(const Transport& tr, const MidiIn* midi, int nMidi, const f
   if (m.reqSeq != seenReq_) {
     seenReq_ = m.reqSeq;
     int r = std::max(0, std::min(m.npat - 1, m.reqPattern));
-    queue(r, wasRolling_);
+    queue(r, wasRolling_ && !m.reqNow);
   }
 
   // clock: the host's when it plays, else our own if "play interno" is on

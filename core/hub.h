@@ -74,7 +74,35 @@ class Hub {
   static void padSolo(int n);                                       // on / off; one solo at a time
   static void updateSilent();                                       // mute + solo -> Engine::silent
 
+  // Folders of patterns ("Liveset", "Festa"...): each one keeps its patterns with their names and the
+  // sounds that go with them (bank, samples, parameters, mutes, swing). One is in use, the others wait
+  // in the project, untouched. They go together for every PASSO-16 of the process: the page's
+  // command on one of them reaches all (the ones that do not have that folder yet make it, empty).
+  // A locked folder does not let anyone change its patterns (page, Launchpad, BeatStep, live rec).
+  std::string folder();
+  bool patLocked() const { return patLock_.load(); }
+
  private:
+  struct Folder {
+    std::string name;
+    bool lock = false;
+    int pat = 0;           // the pattern it was on
+    std::string data;      // as saveState (empty for the one in use: it is M_)
+  };
+  static std::string folderCommand(Hub& from, const std::string& c, const J& j);   // no lock held
+  std::string folderGo(const std::string& name, bool copy);   // makes it if it is not there; "" = ok
+  int folderIndex(const std::string& name) const;             // mu_ held, -1 = none
+  std::string modelJson();                                    // mu_ held
+  // a saved state with its sounds, read from disk: ready to go in
+  struct Loaded {
+    std::unique_ptr<Model> m;
+    std::string names[NT], paths[NT], rrNames[NT][NRR], rrPaths[NT][NRR], bank;
+    Sample* smp[NT] = {};
+    Sample* rr[NT][NRR] = {};
+    ~Loaded();
+  };
+  bool readState(const J& j, Loaded& l);                      // no lock: files only
+  void applyState(Loaded& l);                                 // mu_ held; then publish()
   // an undo step: the head + only the steps in use (a whole Model is 3.7 MB)
   struct Snapshot {
     ModelHead head;
@@ -136,6 +164,9 @@ class Hub {
   std::unique_ptr<Pattern> clip_;
   std::string name_[NT], path_[NT];
   std::string rrName_[NT][NRR], rrPath_[NT][NRR];   // round-robin alternatives (empty name = free)
+  std::vector<Folder> folders_{Folder{"Principale"}};   // mu_
+  int curF_ = 0;                                         // mu_
+  std::atomic<bool> patLock_{false};                     // folders_[curF_].lock
   std::string bank_ = "Interna";   // last bank loaded or saved (shown in the page)
   std::atomic<int> bankReq_{-1}, bankIdx_{0};
   std::atomic<int64_t> bankReqAt_{-1};
