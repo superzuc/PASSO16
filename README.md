@@ -108,7 +108,9 @@ PASSO-16 legge la banca in sottofondo e la mette alla fine del giro (subito se �
 giro dopo suona già con i suoni nuovi. Quando cambi banca dal pannello il parametro si aggiorna da solo.
 È quello che usa GL-8 in REAPER: pannello Suoni → *Banca*, e nella scaletta la riga della macchina → *Banca*.
 
-Le luci: PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI classico di Windows
+Le **luci** dei pad sono spente di serie, perché il BeatStep può servire ad altro (per esempio da mixer per
+GL-8, che ci accende i canali scelti). Si accendono dal pannello con *Luci sul BeatStep*: vale per tutti i
+PASSO-16 e resta così anche la volta dopo. Accese, PASSO-16 apre da solo l'uscita MIDI del BeatStep. Con il driver MIDI classico di Windows
 una porta si apre in un programma solo, quindi nella DAW lascia **spenta l'uscita** del BeatStep
 (REAPER: Preferences → MIDI Devices, output *Disabled*; Ableton: Track/Sync/Remote spenti sulla
 riga Output del BeatStep). L'ingresso invece resta acceso. Lo stato si legge nel pannello.

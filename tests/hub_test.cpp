@@ -34,6 +34,22 @@ int main() {
   auto hp = std::make_unique<Hub>(e); Hub& h = *hp; h.setSampleRate(48000); h.start(18092);
   Transport tr; tr.sampleRate = 48000; tr.tempo = 120; tr.ppqValid = true;
   CHECK(h.port() >= 18092);
+  // the BeatStep's lights: off by default (it may be the mixer of GL-8), nothing is sent to it
+  {
+    Hub::setBeatstepLights(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const size_t n0 = h.ledLog().size();
+    run(e, tr, 1, {{0, 0x90, 36, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(h.ledLog().size() == n0 && h.pollJson().find("\"bl\":0") != std::string::npos);
+    h.command("{\"c\":\"bsLights\",\"v\":1}"); std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    run(e, tr, 1, {{0, 0x90, 36, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(h.ledLog().size() >= n0 + 2 && h.pollJson().find("\"bl\":1") != std::string::npos);
+    // turned off while a pad is lit: it goes dark, then nothing more
+    run(e, tr, 1, {{0, 0x90, 36, 100}}); std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    h.command("{\"c\":\"bsLights\",\"v\":0}"); std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    auto log = h.ledLog(); CHECK(!log.empty() && (log.back().first & 0xF0) == 0x80);
+    h.command("{\"c\":\"bsLights\",\"v\":1}"); std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
   CHECK(h.command("{\"c\":\"toggle\",\"p\":0,\"t\":5,\"s\":3}").find("\"ok\":true") != std::string::npos);
   run(e, tr, 1);
   CHECK(e.models.front().pat[0].tr[5][3].on == 1);

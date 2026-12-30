@@ -207,6 +207,7 @@ dialog.wide{width:min(1180px,96vw)}
       <label class="fld">Nota <input id="mnote" type="number" min="0" max="127"></label>
       <button id="padsel" class="tog" title="Suonando un pad del BeatStep selezioni la sua traccia: gli encoder la modificano subito">Il pad seleziona la traccia</button>
       <span class="lbl">BeatStep: pad = note 36–51, encoder = CC 20–35, manopola grande = pattern</span>
+      <button id="bslight" class="tog" title="I pad del BeatStep si accendono coi colpi di PASSO-16. Tienile spente se il BeatStep fa da mixer per GL-8">Luci sul BeatStep</button>
       <span class="lbl" id="bsmode"></span>
       <span class="lbl" id="lpstat"></span>
     </div>
@@ -419,7 +420,7 @@ function renderLive(p){
   if(!p.live&&!p.host&&!idleTold){idleTold=1;status('La DAW è ferma e non fa girare il plugin: pattern e modifiche funzionano, ma per sentire i pad e Ascolta in REAPER arma la traccia (o attiva il monitor)')}
   if(p.live)idleTold=0;
   $('#bsmode').textContent='Pad: '+['suonano','selezionano la traccia','mute','solo'][p.mode||0]+' · '+(p.led||'');
-  $('#lpstat').textContent=p.lp||'';
+  $('#lpstat').textContent=p.lp||'';$('#bslight').classList.toggle('on',!!p.bl);
   {const b=$('#imute');b.classList.toggle('on',!!(p.im||p.is||p.sil));b.textContent=p.is?'Solo':p.im?'In mute':p.sil?'Zitto: un altro è in solo':'Mute'}
   $('#tempo').textContent=p.tempo.toFixed(2);$('#clock').textContent=p.host?'DAW in play':(p.roll?'play interno':'fermo');
   $('#play').classList.toggle('on',!!(S&&S.iplay));$('#play span').textContent=S&&S.iplay?'Stop':'Play';$('#pico').setAttribute('d',S&&S.iplay?'M2 2h10v10H2z':'M2 1l11 6-11 6z');
@@ -560,6 +561,7 @@ $('#tname').oninput=e=>{const v=e.target.value.toUpperCase()||'TRACCIA';S.tracks
 $('#mch').innerHTML='<option value="0">off</option>'+Array.from({length:16},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('');
 const sendMidi=()=>{const k=S.tracks[st];k.ch=+$('#mch').value;k.note=Math.max(0,Math.min(127,+$('#mnote').value||60));cmd({c:'midi',t:st,ch:k.ch,note:k.note})};
 $('#mch').onchange=sendMidi;$('#mnote').onchange=sendMidi;
+$('#bslight').onclick=()=>{const v=poll.bl?0:1;cmdGo({c:'bsLights',v});status(v?'I pad del BeatStep si accendono coi colpi di PASSO-16 (vale per tutti i PASSO-16)':'Luci del BeatStep libere: le usa solo GL-8')};
 $('#padsel').onclick=()=>{S.padSel=S.padSel?0:1;cmd({c:'padsel',v:S.padSel});renderTop();status(S.padSel?'Il pad che suoni diventa la traccia selezionata: gli encoder la modificano':'I pad suonano soltanto: la traccia la scegli nel pannello o con CHAN + pad 2')};
 $('#choke').onchange=e=>{S.tracks[st].choke=+e.target.value;cmd({c:'choke',t:st,v:+e.target.value});renderGrid();
   if(+e.target.value)status('Choke gruppo '+e.target.value+': un colpo di questa traccia zittisce le altre dello stesso gruppo (es. hat chiuso e hat aperto)')};

@@ -545,8 +545,39 @@ void Hub::pump() {
 
 // BeatStep pads: play mode = flash with the track's hits (you see what is playing),
 // select = the selected track, mute = the muted tracks, solo = the soloed ones
+namespace {
+std::atomic<int> gBsLights{-1};      // -1 = not read yet
+std::string bsLightsFile() { return Hub::baseDir() + "/luci-beatstep.txt"; }
+}  // namespace
+
+bool Hub::beatstepLights() {
+  int v = gBsLights.load();
+  if (v < 0) {
+    v = readFile(bsLightsFile()).rfind("1", 0) == 0 ? 1 : 0;
+    gBsLights = v;
+  }
+  return v == 1;
+}
+
+void Hub::setBeatstepLights(bool on) {
+  gBsLights = on ? 1 : 0;
+  writeFile(bsLightsFile(), on ? "1\n" : "0\n", 2);
+}
+
 void Hub::updateLeds() {
   double now = nowSec();
+  if (!beatstepLights()) {
+    eng_.ledHits.exchange(0);
+    std::lock_guard<std::mutex> lk(mu_);
+    if (leds_.isOpen()) {
+      for (int t = 0; t < NT; t++) if (ledState_ >> t & 1) leds_.note(ledCh_, 36 + t, false);
+      leds_.close();
+    }
+    ledState_ = 0;
+    ledRetry_ = 0;
+    ledStatus_ = "luci del BeatStep spente";
+    return;
+  }
   if (!leds_.isOpen()) {
     if (now >= ledRetry_) {
       ledRetry_ = now + 3;
@@ -1005,6 +1036,7 @@ std::string Hub::pollJson() {
                 (int)eng_.rolling.load(), (int)eng_.hostPlaying.load(), eng_.playStep.load(), eng_.curPattern.load(),
                 eng_.queuedPattern.load(), eng_.hits.exchange(0), eng_.tempo.load(), (int)eng_.recording.load(),
                 eng_.padMode.load(), (int)eng_.processing());
+  o += std::string("\"bl\":") + (beatstepLights() ? "1" : "0") + ",";
   o += std::string("\"im\":") + (instMute_ ? "1" : "0") + ",\"is\":" + (instSolo_ ? "1" : "0") + ",\"sil\":" +
        (eng_.silent ? "1" : "0") + ",\"lp\":" + jsonStr(Launchpad::get().status()) + ",";
   return std::string(b) + o + "\"led\":" + jsonStr(led) + "}";
@@ -1187,6 +1219,7 @@ std::string Hub::command(const std::string& body) {
     M_.trk[t].midiNote = (uint8_t)std::max(0, std::min(127, j["note"].i(60)));
     return ok();
   }
+  if (c == "bsLights") { setBeatstepLights(v != 0); pub = false; return ok(); }   // for every PASSO-16
   if (c == "instMute") {   // the whole PASSO-16 (as Stop/Solo/Mute on the Launchpad)
     instMute_ = v != 0;
     if (!v) instSolo_ = false;

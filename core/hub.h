@@ -72,6 +72,11 @@ class Hub {
   static void padBank(int n, int index);                            // at the end of the loop
   static void padMute(int n);                                       // on / off (in solo: solo off)
   static void padSolo(int n);                                       // on / off; one solo at a time
+  // The BeatStep's pad lights: off unless turned on from the page (one choice for the PC, kept in
+  // Documenti/PASSO-16): the BeatStep may be somebody else's, like the mixer of GL-8, which lights the
+  // chosen channels. Off = its MIDI output is not even opened.
+  static bool beatstepLights();
+  static void setBeatstepLights(bool on);
   static void updateSilent();                                       // mute + solo -> Engine::silent
 
   // Folders of patterns ("Liveset", "Festa"...): each one keeps its patterns with their names and the
